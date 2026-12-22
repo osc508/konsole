@@ -51,6 +51,8 @@ class QKeyEvent;
 
 namespace Konsole
 {
+class SemanticTree;
+
 struct CharCodes {
     // coding info
     char charset[4]; //
@@ -84,6 +86,12 @@ public:
     void clearEntireScreen() override;
     void reset(bool softReset = false, bool preservePrompt = false) override;
     char eraseChar() const override;
+
+    /** The accessibility tree of the program in the terminal (OSC 508) */
+    SemanticTree *semanticTree() const
+    {
+        return _semanticTree;
+    }
 
 public Q_SLOTS:
     // reimplemented from Emulation
@@ -220,12 +228,19 @@ private:
     void osc_start();
     void osc_put(const uint cc);
     void osc_end(const uint cc);
+    // Handles the OSC 508 in the token buffer.
+    void processSemanticTree(size_t terminatorLength);
     void hook(const uint cc);
     void unhook();
     void put(const uint cc);
     void apc_start(const uint cc);
     void apc_put(const uint cc);
     void apc_end();
+
+    SemanticTree *const _semanticTree;
+    // An OSC 508 has ended with ESC, which has to be the start of ST.
+    QByteArray _semanticTreeData;
+    bool _semanticTreePending = false;
 
     // State machine for escape sequences containing large amount of data
     int tokenState;

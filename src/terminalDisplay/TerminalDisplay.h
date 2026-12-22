@@ -54,6 +54,8 @@ class TerminalColor;
 class TerminalFont;
 
 class KonsolePrintManager;
+class SemanticTree;
+class SemanticTreeView;
 
 class FilterChain;
 class TerminalImageFilterChain;
@@ -146,6 +148,16 @@ public:
     void setBlinkingTextEnabled(bool blink);
 
     void setSessionController(SessionController *controller);
+
+#ifndef QT_NO_ACCESSIBILITY
+    /** Shows the accessibility tree of the program in the terminal to assistive technologies. */
+    void setSemanticTree(SemanticTree *tree);
+    SemanticTreeView *semanticTreeView() const
+    {
+        return _semanticTreeView;
+    }
+#endif
+
     SessionController *sessionController();
     Session::Ptr session() const;
 
@@ -831,6 +843,7 @@ private: // data members
     static const int SIZE_HINT_DURATION = 1000;
 
     SessionController *_sessionController = nullptr;
+    SemanticTreeView *_semanticTreeView = nullptr;
 
     bool _trimLeadingSpaces = false; // trim leading spaces in selected text
     bool _trimTrailingSpaces = false; // trim trailing spaces in selected text

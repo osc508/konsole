@@ -1,0 +1,1175 @@
+/*
+    SPDX-FileCopyrightText: 2026 Henry Catalini Smith <henry@catalinismith.se>
+
+    SPDX-License-Identifier: GPL-2.0-or-later
+*/
+
+#include "SemanticTreeView.h"
+
+#include <QLocale>
+#include <QWindow>
+
+#include <algorithm>
+#include <cmath>
+
+#include "../Screen.h"
+#include "../ScreenWindow.h"
+#include "../terminalDisplay/TerminalDisplay.h"
+#include "../terminalDisplay/TerminalFonts.h"
+#include "SemanticTree.h"
+
+using namespace Konsole;
+using namespace Qt::Literals::StringLiterals;
+using Osc508::Live;
+using Osc508::Node;
+
+namespace
+{
+QString string(const std::optional<std::string> &text)
+{
+    return text ? QString::fromStdString(*text) : QString();
+}
+
+// The protocol counts code points, and Qt counts UTF-16 units.
+int toUnits(const QString &text, quint32 codePoints)
+{
+    int i = 0;
+    for (; codePoints > 0 && i < text.size(); --codePoints) {
+        i += text.at(i).isHighSurrogate() && i + 1 < text.size() ? 2 : 1;
+    }
+    return i;
+}
+
+quint32 toCodePoints(const QString &text, int units)
+{
+    return quint32(text.left(std::max(units, 0)).toUcs4().size());
+}
+
+QAccessible::Role roleOf(const Node &node)
+{
+    static const QHash<QString, QAccessible::Role> roles{
+        {u"alert"_s, QAccessible::AlertMessage},
+        {u"alertdialog"_s, QAccessible::Dialog},
+        {u"button"_s, QAccessible::Button},
+        {u"cell"_s, QAccessible::Cell},
+        {u"checkbox"_s, QAccessible::CheckBox},
+        {u"code"_s, QAccessible::Paragraph},
+        {u"columnheader"_s, QAccessible::ColumnHeader},
+        {u"combobox"_s, QAccessible::ComboBox},
+        {u"dialog"_s, QAccessible::Dialog},
+        {u"document"_s, QAccessible::Document},
+        {u"figure"_s, QAccessible::Graphic},
+        {u"grid"_s, QAccessible::Table},
+        {u"gridcell"_s, QAccessible::Cell},
+        {u"heading"_s, QAccessible::Heading},
+        {u"image"_s, QAccessible::Graphic},
+        {u"link"_s, QAccessible::Link},
+        {u"list"_s, QAccessible::List},
+        {u"listbox"_s, QAccessible::List},
+        {u"listitem"_s, QAccessible::ListItem},
+        {u"menu"_s, QAccessible::PopupMenu},
+        {u"menubar"_s, QAccessible::MenuBar},
+        {u"menuitem"_s, QAccessible::MenuItem},
+        {u"menuitemcheckbox"_s, QAccessible::MenuItem},
+        {u"menuitemradio"_s, QAccessible::MenuItem},
+        {u"meter"_s, QAccessible::ProgressBar},
+        {u"note"_s, QAccessible::Note},
+        {u"option"_s, QAccessible::ListItem},
+        {u"paragraph"_s, QAccessible::Paragraph},
+        {u"progressbar"_s, QAccessible::ProgressBar},
+        {u"radio"_s, QAccessible::RadioButton},
+        {u"region"_s, QAccessible::Section},
+        {u"row"_s, QAccessible::Row},
+        {u"rowheader"_s, QAccessible::RowHeader},
+        {u"scrollbar"_s, QAccessible::ScrollBar},
+        {u"searchbox"_s, QAccessible::EditableText},
+        {u"separator"_s, QAccessible::Separator},
+        {u"slider"_s, QAccessible::Slider},
+        {u"spinbutton"_s, QAccessible::SpinBox},
+        {u"status"_s, QAccessible::StatusBar},
+#if QT_VERSION >= QT_VERSION_CHECK(6, 11, 0)
+        {u"switch"_s, QAccessible::Switch},
+#else
+        {u"switch"_s, QAccessible::CheckBox},
+#endif
+        {u"tab"_s, QAccessible::PageTab},
+        {u"table"_s, QAccessible::Table},
+        {u"tablist"_s, QAccessible::PageTabList},
+        {u"terminal"_s, QAccessible::Terminal},
+        {u"text"_s, QAccessible::StaticText},
+        {u"textbox"_s, QAccessible::EditableText},
+        {u"timer"_s, QAccessible::StatusBar},
+        {u"toolbar"_s, QAccessible::ToolBar},
+        {u"tooltip"_s, QAccessible::ToolTip},
+        {u"tree"_s, QAccessible::Tree},
+        {u"treeitem"_s, QAccessible::TreeItem},
+    };
+    return roles.value(QString::fromStdString(node.role), QAccessible::Grouping);
+}
+
+bool hasRole(const Node &node, std::initializer_list<std::string_view> roles)
+{
+    return std::ranges::find(roles, std::string_view(node.role)) != roles.end();
+}
+
+// Whether a node's children are items that can be selected
+bool holdsItems(const Node &node)
+{
+    return hasRole(node, {"list", "listbox", "menu", "menubar", "tablist", "tree", "grid", "radiogroup"});
+}
+
+bool isFocusable(const Node &node)
+{
+    return !node.disabled
+        && (!node.actions.empty() || node.is_text_field()
+            || hasRole(node,
+                       {"button",
+                        "link",
+                        "checkbox",
+                        "switch",
+                        "radio",
+                        "option",
+                        "menuitem",
+                        "tab",
+                        "menuitemcheckbox",
+                        "menuitemradio",
+                        "treeitem",
+                        "slider",
+                        "spinbutton",
+                        "gridcell"}));
+}
+
+bool hasText(const Node &node)
+{
+    return node.is_text_field() || node.role == "document";
+}
+
+// Actions Qt has a name for, and what assistive technologies can call the rest
+struct ActionName {
+    std::string_view action;
+    QString name;
+};
+
+const std::vector<ActionName> &actionNames()
+{
+    static const std::vector<ActionName> names{
+        // The first is what an assistive technology does to activate a node.
+        {"click", QAccessibleActionInterface::pressAction()},
+        {"focus", QAccessibleActionInterface::setFocusAction()},
+        {"increment", QAccessibleActionInterface::increaseAction()},
+        {"decrement", QAccessibleActionInterface::decreaseAction()},
+        {"show_context_menu", QAccessibleActionInterface::showMenuAction()},
+        {"scroll_up", QAccessibleActionInterface::scrollUpAction()},
+        {"scroll_down", QAccessibleActionInterface::scrollDownAction()},
+        {"expand", u"Expand"_s},
+        {"collapse", u"Collapse"_s},
+        {"scroll_into_view", u"Scroll Into View"_s},
+        {"dismiss", u"Dismiss"_s},
+    };
+    return names;
+}
+}
+
+/* The accessible object of a node. It has no QObject, so Qt's cache owns it
+ * once it's registered. */
+class Konsole::SemanticNode : public QAccessibleInterface,
+                              public QAccessibleTextInterface,
+                              public QAccessibleEditableTextInterface,
+                              public QAccessibleValueInterface,
+                              public QAccessibleActionInterface,
+#if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
+                              public QAccessibleAttributesInterface,
+#endif
+                              public QAccessibleSelectionInterface
+{
+public:
+    // What assistive technologies were last told
+    struct Told {
+        QString name, description, text;
+        int caret = 0, selectionStart = 0, selectionEnd = 0;
+        bool selected = false, checked = false, disabled = false;
+        std::optional<double> num;
+    };
+
+    SemanticNode(SemanticTreeView *view, quint32 id, QAccessible::Role role)
+        : _view(view)
+        , _id(id)
+        , _role(role)
+        , accessibleId(QAccessible::registerAccessibleInterface(this))
+    {
+    }
+
+    ~SemanticNode() override
+    {
+        if (_view && _view->_nodes.value(_id) == this) {
+            _view->_nodes.remove(_id);
+        }
+    }
+
+    // From here on it's as if it weren't there.
+    void detach()
+    {
+        _view = nullptr;
+    }
+
+    Told now() const
+    {
+        Told t;
+        const Node &n = *node();
+        t.name = text(QAccessible::Name);
+        t.description = text(QAccessible::Description);
+        if (hasText(n)) {
+            t.text = string(n.value);
+            const int end = int(t.text.size());
+            const int anchor = n.sel ? toUnits(t.text, n.sel->anchor) : end;
+            t.caret = n.sel ? toUnits(t.text, n.sel->focus) : end;
+            t.selectionStart = std::min(anchor, t.caret);
+            t.selectionEnd = std::max(anchor, t.caret);
+        }
+        t.selected = _view->isSelected(_id);
+        const auto s = state();
+        t.checked = s.checked;
+        t.disabled = n.disabled;
+        t.num = n.num;
+        return t;
+    }
+
+    // QAccessibleInterface
+
+    bool isValid() const override
+    {
+        return node() != nullptr;
+    }
+
+    QObject *object() const override
+    {
+        return nullptr;
+    }
+
+    QWindow *window() const override
+    {
+        return _view ? _view->_display->window()->windowHandle() : nullptr;
+    }
+
+    QAccessibleInterface *parent() const override
+    {
+        if (!_view) {
+            return nullptr;
+        }
+        if (auto *const parent = _view->interfaceFor(_view->_parents.value(_id))) {
+            return parent;
+        }
+        return QAccessible::queryAccessibleInterface(_view->_display);
+    }
+
+    QAccessibleInterface *child(int index) const override
+    {
+        const auto children = childIds();
+        return index >= 0 && index < children.size() ? _view->interfaceFor(children.at(index)) : nullptr;
+    }
+
+    int childCount() const override
+    {
+        return int(childIds().size());
+    }
+
+    int indexOfChild(const QAccessibleInterface *child) const override
+    {
+        const auto children = childIds();
+        for (int i = 0; i < children.size(); ++i) {
+            if (_view->interfaceFor(children.at(i)) == child) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    QAccessibleInterface *childAt(int x, int y) const override
+    {
+        for (const auto id : childIds()) {
+            if (_view->rectOf(id).contains(x, y)) {
+                return _view->interfaceFor(id);
+            }
+        }
+        return nullptr;
+    }
+
+    QAccessibleInterface *focusChild() const override
+    {
+        return _view ? _view->focus() : nullptr;
+    }
+
+    QList<std::pair<QAccessibleInterface *, QAccessible::Relation>> relations(QAccessible::Relation match) const override
+    {
+        QList<std::pair<QAccessibleInterface *, QAccessible::Relation>> result;
+        const Node *const n = node();
+        if (!n) {
+            return result;
+        }
+        const auto add = [&](const std::vector<uint32_t> &ids, QAccessible::Relation relation) {
+            if (!(match & relation)) {
+                return;
+            }
+            for (const auto id : ids) {
+                if (auto *const other = _view->interfaceFor(id)) {
+                    result.emplace_back(other, relation);
+                }
+            }
+        };
+        // Qt's relations say what the other object is to this one.
+        add(n->labelled_by, QAccessible::Label);
+        add(n->controls, QAccessible::Controlled);
+        add(n->described_by, QAccessible::DescriptionFor);
+        if (match & QAccessible::Controller) {
+            for (const auto &[id, other] : _view->_tree->nodes) {
+                if (std::ranges::find(other->controls, _id) != other->controls.end()) {
+                    add({id}, QAccessible::Controller);
+                }
+            }
+        }
+        return result;
+    }
+
+    QString text(QAccessible::Text t) const override
+    {
+        const Node *const n = node();
+        if (!n) {
+            return {};
+        }
+        switch (t) {
+        case QAccessible::Name:
+            return _view->nameOf(*n);
+        case QAccessible::Description:
+            if (n->description || !n->described_by.empty()) {
+                QStringList parts{string(n->description)};
+                if (!n->description) {
+                    for (const auto id : n->described_by) {
+                        parts << _view->textIn(id);
+                    }
+                }
+                parts.removeAll(QString());
+                return parts.join(u' ');
+            }
+            // AT-SPI has nowhere else for a value that's neither a number
+            // nor text one can move through.
+            return n->label && !hasText(*n) && !n->num ? string(n->value) : QString();
+        case QAccessible::Value:
+            return string(n->value);
+        default:
+            return {};
+        }
+    }
+
+    void setText(QAccessible::Text t, const QString &text) override
+    {
+        if (t == QAccessible::Value) {
+            setValue(text);
+        }
+    }
+
+    QRect rect() const override
+    {
+        return _view ? _view->rectOf(_id) : QRect();
+    }
+
+    QAccessible::Role role() const override
+    {
+        return _role;
+    }
+
+    QAccessible::State state() const override
+    {
+        QAccessible::State s;
+        const Node *const n = node();
+        if (!n) {
+            s.invalid = true;
+            return s;
+        }
+        s.focusable = isFocusable(*n);
+        s.focused = _view->focus() == this;
+        s.disabled = n->disabled;
+        s.busy = n->busy;
+        s.readOnly = n->readonly;
+        s.editable = n->is_text_field() && !n->readonly;
+        s.multiLine = n->multiline;
+        s.passwordEdit = n->is_protected;
+        s.searchEdit = n->role == "searchbox";
+        s.multiSelectable = n->multiselectable;
+        s.modal = n->role == "alertdialog";
+        s.selected = _view->isSelected(_id);
+        s.selectable = s.selected || n->selected || hasRole(*n, {"option", "tab", "treeitem", "gridcell"});
+        s.expandable = n->expanded.has_value();
+        s.expanded = n->expanded.value_or(false);
+        s.collapsed = s.expandable && !s.expanded;
+        s.checkable = n->checked || n->pressed || hasRole(*n, {"checkbox", "switch", "radio", "menuitemcheckbox", "menuitemradio"});
+        s.checked = n->checked == Osc508::Checked::True || n->pressed.value_or(false);
+        s.checkStateMixed = n->checked == Osc508::Checked::Mixed;
+        s.pressed = n->pressed.value_or(false);
+        return s;
+    }
+
+    void *interface_cast(QAccessible::InterfaceType type) override
+    {
+        const Node *const n = node();
+        if (!n) {
+            return nullptr;
+        }
+        switch (type) {
+        case QAccessible::TextInterface:
+            return hasText(*n) ? static_cast<QAccessibleTextInterface *>(this) : nullptr;
+        case QAccessible::EditableTextInterface:
+            return n->is_text_field() && accepts("set_value") ? static_cast<QAccessibleEditableTextInterface *>(this) : nullptr;
+        case QAccessible::ValueInterface:
+            return n->num ? static_cast<QAccessibleValueInterface *>(this) : nullptr;
+        case QAccessible::ActionInterface:
+            return !actionNames().isEmpty() ? static_cast<QAccessibleActionInterface *>(this) : nullptr;
+        case QAccessible::SelectionInterface:
+            return holdsItems(*n) ? static_cast<QAccessibleSelectionInterface *>(this) : nullptr;
+#if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
+        case QAccessible::AttributesInterface:
+            return static_cast<QAccessibleAttributesInterface *>(this);
+#endif
+        default:
+            return nullptr;
+        }
+    }
+
+    // QAccessibleTextInterface
+
+    void selection(int index, int *start, int *end) const override
+    {
+        const Told t = isValid() ? now() : Told();
+        *start = index == 0 ? t.selectionStart : 0;
+        *end = index == 0 ? t.selectionEnd : 0;
+    }
+
+    int selectionCount() const override
+    {
+        const Told t = isValid() ? now() : Told();
+        return t.selectionStart != t.selectionEnd ? 1 : 0;
+    }
+
+    void addSelection(int start, int end) override
+    {
+        select(start, end);
+    }
+
+    void removeSelection(int index) override
+    {
+        if (index == 0) {
+            setCursorPosition(cursorPosition());
+        }
+    }
+
+    void setSelection(int index, int start, int end) override
+    {
+        if (index == 0) {
+            select(start, end);
+        }
+    }
+
+    int cursorPosition() const override
+    {
+        return isValid() ? now().caret : 0;
+    }
+
+    void setCursorPosition(int position) override
+    {
+        select(position, position);
+    }
+
+    QString text(int start, int end) const override
+    {
+        const QString all = text(QAccessible::Value);
+        start = std::clamp(start, 0, int(all.size()));
+        return all.mid(start, std::clamp(end, start, int(all.size())) - start);
+    }
+
+    int characterCount() const override
+    {
+        return int(text(QAccessible::Value).size());
+    }
+
+    // The protocol says where a field is, but not its characters.
+    QRect characterRect(int) const override
+    {
+        return rect();
+    }
+
+    int offsetAtPoint(const QPoint &) const override
+    {
+        return -1;
+    }
+
+    void scrollToSubstring(int, int) override
+    {
+        if (_view && _view->_source) {
+            _view->_source->act(_id, "scroll_into_view");
+        }
+    }
+
+    QString attributes(int, int *start, int *end) const override
+    {
+        *start = 0;
+        *end = characterCount();
+        return {};
+    }
+
+    // QAccessibleEditableTextInterface
+
+    void deleteText(int start, int end) override
+    {
+        replaceText(start, end, QString());
+    }
+
+    void insertText(int offset, const QString &text) override
+    {
+        replaceText(offset, offset, text);
+    }
+
+    void replaceText(int start, int end, const QString &text) override
+    {
+        const int count = characterCount();
+        start = std::clamp(start, 0, count);
+        setValue(this->text(0, start) + text + this->text(std::clamp(end, start, count), count));
+    }
+
+    // QAccessibleValueInterface
+
+    QVariant currentValue() const override
+    {
+        return number(&Node::num);
+    }
+
+    void setCurrentValue(const QVariant &value) override
+    {
+        if (_view && _view->_source) {
+            _view->_source->setValue(_id, value.toDouble());
+        }
+    }
+
+    QVariant maximumValue() const override
+    {
+        return number(&Node::max);
+    }
+
+    QVariant minimumValue() const override
+    {
+        return number(&Node::min);
+    }
+
+    QVariant minimumStepSize() const override
+    {
+        return number(&Node::step);
+    }
+
+    // QAccessibleActionInterface
+
+    QStringList actionNames() const override
+    {
+        QStringList names;
+        const Node *const n = node();
+        if (!n || n->disabled || !_view->_source) {
+            return names;
+        }
+        for (const auto &[action, name] : ::actionNames()) {
+            if (accepts(action)) {
+                names << name;
+            }
+        }
+        if (_view->_source->session().numeric_actions()) {
+            for (const auto &action : n->custom_actions) {
+                names << QString::fromStdString(action.second);
+            }
+        }
+        return names;
+    }
+
+    void doAction(const QString &actionName) override
+    {
+        const Node *const n = node();
+        if (!n || !_view->_source) {
+            return;
+        }
+        for (const auto &[action, name] : ::actionNames()) {
+            if (name == actionName && accepts(action)) {
+                if (action == "focus") {
+                    _view->_display->setFocus();
+                }
+                _view->_source->act(_id, action);
+                return;
+            }
+        }
+        for (const auto &[id, label] : n->custom_actions) {
+            if (QString::fromStdString(label) == actionName) {
+                _view->_source->actCustom(_id, id);
+                return;
+            }
+        }
+    }
+
+    QStringList keyBindingsForAction(const QString &) const override
+    {
+        return {};
+    }
+
+    // QAccessibleSelectionInterface. Programs decide what's selected, so this
+    // only passes on what `click` would do.
+
+    int selectedItemCount() const override
+    {
+        return int(selectedItems().size());
+    }
+
+    QList<QAccessibleInterface *> selectedItems() const override
+    {
+        QList<QAccessibleInterface *> items;
+        for (const auto id : childIds()) {
+            if (_view->isSelected(id)) {
+                items << _view->interfaceFor(id);
+            }
+        }
+        return items;
+    }
+
+    bool select(QAccessibleInterface *child) override
+    {
+        const int index = indexOfChild(child);
+        return index >= 0 && _view->_source && _view->_source->act(childIds().at(index), "click");
+    }
+
+    bool unselect(QAccessibleInterface *) override
+    {
+        return false;
+    }
+
+    bool selectAll() override
+    {
+        return false;
+    }
+
+    bool clear() override
+    {
+        return false;
+    }
+
+#if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
+    // QAccessibleAttributesInterface
+
+    QList<QAccessible::Attribute> attributeKeys() const override
+    {
+        QList<QAccessible::Attribute> keys{QAccessible::Attribute::Custom};
+        const Node *const n = node();
+        if (n && n->level) {
+            keys << QAccessible::Attribute::Level;
+        }
+        if (n && n->lang) {
+            keys << QAccessible::Attribute::Locale;
+        }
+        return keys;
+    }
+
+    QVariant attributeValue(QAccessible::Attribute key) const override
+    {
+        const Node *const n = node();
+        if (!n) {
+            return {};
+        }
+        if (key == QAccessible::Attribute::Level && n->level) {
+            return int(std::min(*n->level, quint32(INT_MAX)));
+        }
+        if (key == QAccessible::Attribute::Locale && n->lang) {
+            return QLocale(string(n->lang));
+        }
+        if (key != QAccessible::Attribute::Custom) {
+            return {};
+        }
+        // The names are those of the Core Accessibility API Mappings.
+        QHash<QString, QString> custom;
+        const auto count = [&](const QString &name, const std::optional<uint32_t> &v) {
+            if (v) {
+                custom.insert(name, QString::number(*v));
+            }
+        };
+        count(u"posinset"_s, n->pos);
+        count(u"setsize"_s, n->size);
+        count(u"rowcount"_s, n->rows);
+        count(u"colcount"_s, n->cols);
+        if (n->placeholder) {
+            custom.insert(u"placeholder-text"_s, string(n->placeholder));
+        }
+        return QVariant::fromValue(custom);
+    }
+#endif
+
+private:
+    const Node *node() const
+    {
+        return _view ? _view->node(_id) : nullptr;
+    }
+
+    QList<quint32> childIds() const
+    {
+        return _view ? _view->childrenOf(_id) : QList<quint32>();
+    }
+
+    bool accepts(std::string_view action) const
+    {
+        const Node *const n = node();
+        return n && _view->_source && _view->_source->session().accepts(*n, action);
+    }
+
+    QVariant number(std::optional<double> Node::*field) const
+    {
+        const Node *const n = node();
+        return n ? (n->*field).value_or(0.0) : 0.0;
+    }
+
+    void setValue(const QString &value)
+    {
+        if (_view && _view->_source) {
+            _view->_source->setValue(_id, value);
+        }
+    }
+
+    void select(int start, int end)
+    {
+        if (_view && _view->_source) {
+            const QString all = text(QAccessible::Value);
+            _view->_source->setSelection(_id, {toCodePoints(all, start), toCodePoints(all, end)});
+        }
+    }
+
+    SemanticTreeView *_view;
+    const quint32 _id;
+    const QAccessible::Role _role;
+
+public:
+    const QAccessible::Id accessibleId;
+    Told told;
+};
+
+SemanticTreeView::SemanticTreeView(SemanticTree *tree, TerminalDisplay *display)
+    : QObject(display)
+    , _source(tree)
+    , _display(display)
+{
+    // Programs can update far more often than anyone can listen, so the tree
+    // is only read once per pass of the event loop.
+    _refresh.setSingleShot(true);
+    _refresh.setInterval(0);
+    connect(&_refresh, &QTimer::timeout, this, &SemanticTreeView::refresh);
+    connect(tree, &SemanticTree::treeChanged, this, &SemanticTreeView::queueRefresh);
+    connect(
+        tree,
+        &SemanticTree::announced,
+        this,
+        [this](const QString &text, bool assertive) {
+            // It's about what the program shows now.
+            if (_refresh.isActive()) {
+                _refresh.stop();
+                refresh();
+            }
+            announce(text, assertive);
+        });
+
+    QAccessible::installActivationObserver(this);
+    tree->setWanted(QAccessible::isActive());
+    queueRefresh();
+}
+
+SemanticTreeView::~SemanticTreeView()
+{
+    QAccessible::removeActivationObserver(this);
+    const auto nodes = std::exchange(_nodes, {});
+    for (auto *const node : nodes) {
+        node->detach();
+        QAccessible::deleteAccessibleInterface(node->accessibleId);
+    }
+}
+
+void SemanticTreeView::accessibilityActiveChanged(bool active)
+{
+    if (_source) {
+        _source->setWanted(active);
+    }
+}
+
+QAccessibleInterface *SemanticTreeView::root() const
+{
+    return _tree ? interfaceFor(_tree->root) : nullptr;
+}
+
+QAccessibleInterface *SemanticTreeView::focus() const
+{
+    return _display->hasFocus() ? interfaceFor(_focus) : nullptr;
+}
+
+bool SemanticTreeView::replacesText() const
+{
+    return root() && !_tree->supplement;
+}
+
+void SemanticTreeView::focusChanged()
+{
+    if (root()) {
+        _focus = 0;
+        queueRefresh();
+    }
+}
+
+void SemanticTreeView::queueRefresh()
+{
+    if (!_refresh.isActive()) {
+        _refresh.start();
+    }
+}
+
+const Node *SemanticTreeView::node(quint32 id) const
+{
+    return _tree && _shown.contains(id) ? _tree->get(id) : nullptr;
+}
+
+SemanticNode *SemanticTreeView::interfaceFor(quint32 id) const
+{
+    return _nodes.value(id);
+}
+
+QList<quint32> SemanticTreeView::childrenOf(quint32 id) const
+{
+    QList<quint32> children;
+    if (const Node *const n = node(id)) {
+        for (const auto child : n->children) {
+            if (_nodes.contains(child)) {
+                children << child;
+            }
+        }
+    }
+    return children;
+}
+
+QString SemanticTreeView::nameOf(const Node &node) const
+{
+    if (node.label) {
+        return string(node.label);
+    }
+    QStringList names;
+    for (const auto id : node.labelled_by) {
+        if (const Node *const other = _tree->get(id)) {
+            names << string(other->label ? other->label : other->value);
+        }
+    }
+    names.removeAll(QString());
+    if (!names.isEmpty()) {
+        return names.join(u' ');
+    }
+    return hasText(node) || node.num ? QString() : string(node.value);
+}
+
+// What a node and everything shown below it says
+QString SemanticTreeView::textIn(quint32 id) const
+{
+    QStringList parts;
+    if (const Node *const n = node(id)) {
+        parts << string(n->label) << string(n->value);
+        for (const auto child : n->children) {
+            parts << textIn(child);
+        }
+    }
+    parts.removeAll(QString());
+    return parts.join(u", "_s);
+}
+
+// The current item of a list counts as selected. Qt doesn't pass on active
+// descendants to AT-SPI (as of 6.12), but it does pass on selections, and Orca
+// follows those while the focus is on the field that filters the list.
+bool SemanticTreeView::isSelected(quint32 id) const
+{
+    const Node *const n = node(id);
+    if (!n) {
+        return false;
+    }
+    const Node *const parent = node(_parents.value(id));
+    return n->selected.value_or(false) || (id == _active && parent && holdsItems(*parent) && !parent->multiselectable);
+}
+
+// Where a node is on the screen: at its bounds, or else where its children
+// are, or else anywhere in the display
+QRect SemanticTreeView::rectOf(quint32 id) const
+{
+    if (!_tree || !_display->screenWindow()) {
+        return {};
+    }
+    const QRect content = _display->contentRect();
+    const int width = _display->terminalFont()->fontWidth();
+    const int height = _display->terminalFont()->fontHeight();
+    const int top = _originLine - _display->screenWindow()->currentLine();
+    const auto find = [&](const auto &self, quint32 id) -> std::optional<QRect> {
+        const Node *const n = node(id);
+        if (!n) {
+            return std::nullopt;
+        }
+        if (n->bounds) {
+            const auto [col, row, cols, rows] = *n->bounds;
+            return QRect(content.left() + col * width, content.top() + (top + row) * height, cols * width, rows * height);
+        }
+        std::optional<QRect> all;
+        for (const auto child : n->children) {
+            if (const auto rect = self(self, child)) {
+                all = all ? all->united(*rect) : *rect;
+            }
+        }
+        return all;
+    };
+    const QRect rect = find(find, id).value_or(content) & content;
+    return QRect(_display->mapToGlobal(rect.topLeft()), rect.size());
+}
+
+void SemanticTreeView::refresh()
+{
+    const auto tree = _source ? _source->tree() : nullptr;
+    const bool first = _nodes.isEmpty();
+
+    // The nodes that are shown: reachable, and not hidden
+    std::set<quint32> shown;
+    QHash<quint32, quint32> parents;
+    std::vector<quint32> order;
+    if (tree) {
+        std::vector<quint32> todo{tree->root};
+        while (!todo.empty()) {
+            const Node &node = *tree->get(todo.back());
+            todo.pop_back();
+            for (const auto child : node.children) {
+                parents[child] = node.id;
+            }
+            if (node.hidden) {
+                continue;
+            }
+            shown.insert(node.id);
+            order.push_back(node.id);
+            todo.insert(todo.end(), node.children.rbegin(), node.children.rend());
+        }
+        // Nodes in hidden ones have parents too: the focus may be on one.
+        for (const auto &[id, node] : tree->nodes) {
+            for (const auto child : node->children) {
+                parents[child] = id;
+            }
+        }
+    }
+
+    // Take away nodes that went, or whose parent or role changed, while the
+    // rest is still as it was. Qt sends an event for each valid one it
+    // deletes, and only the top of what goes needs one.
+    std::set<quint32> gone;
+    for (auto it = _nodes.cbegin(); it != _nodes.cend(); ++it) {
+        const auto id = it.key();
+        if (!shown.contains(id) || roleOf(*tree->get(id)) != it.value()->role() || parents.value(id) != _parents.value(id)) {
+            gone.insert(id);
+        }
+    }
+    QList<SemanticNode *> below;
+    for (const auto id : gone) {
+        auto *const object = _nodes.value(id);
+        if (gone.contains(_parents.value(id))) {
+            below << object;
+        } else {
+            QAccessible::deleteAccessibleInterface(object->accessibleId);
+        }
+    }
+    for (auto *const object : std::as_const(below)) {
+        object->detach();
+        QAccessible::deleteAccessibleInterface(object->accessibleId);
+    }
+    for (const auto id : gone) {
+        _nodes.remove(id);
+    }
+
+    // Move to the new tree.
+    _tree = tree;
+    _shown = shown;
+    _parents = parents;
+    const auto oldFocus = std::exchange(_focus, 0);
+    _active = 0;
+    if (shown.empty()) {
+        _activeSaid.reset();
+        _live.clear();
+        if (!first && _display->hasFocus()) {
+            QAccessibleEvent event(_display, QAccessible::Focus);
+            QAccessible::updateAccessibility(&event);
+        }
+        return;
+    }
+
+    // Bounds are relative to the program's region, if it has one (§7.5).
+    if (const auto window = _display->screenWindow()) {
+        const auto *const screen = window->screen();
+        _originLine = screen->getHistLines() + (tree->region ? screen->getCursorY() - int(tree->region->cursor) : 0);
+    }
+
+    // The focus is the focused node, or the item that a list which keeps the
+    // focus says is current. If it's hidden, it's the nearest node around it
+    // that isn't (§7.10, §11.2).
+    auto focus = tree->focus;
+    const bool usable = shown.contains(focus);
+    while (focus != 0 && !shown.contains(focus)) {
+        focus = parents.value(focus);
+    }
+    focus = focus != 0 ? focus : tree->root;
+    const Node &focused = *tree->get(focus);
+    if (usable && focused.active && shown.contains(*focused.active)) {
+        _active = *focused.active;
+        if (!focused.is_text_field()) {
+            focus = _active;
+        }
+    }
+    _focus = focus;
+
+    std::set<quint32> added;
+    for (const auto id : order) {
+        if (!_nodes.contains(id)) {
+            _nodes[id] = new SemanticNode(this, id, roleOf(*tree->get(id)));
+            added.insert(id);
+        }
+    }
+    const auto send = [](SemanticNode *object, QAccessible::Event type) {
+        QAccessibleEvent event(object, type);
+        QAccessible::updateAccessibility(&event);
+    };
+    for (const auto id : added) {
+        if (!added.contains(parents.value(id))) {
+            send(_nodes.value(id), QAccessible::ObjectCreated);
+        }
+    }
+
+    // Say what changed in the rest.
+    std::vector<SemanticNode *> selected, unselected;
+    for (const auto id : order) {
+        auto *const object = _nodes.value(id);
+        const auto old = std::exchange(object->told, object->now());
+        const auto &now = object->told;
+        if (now.selected != (!added.contains(id) && old.selected)) {
+            (now.selected ? selected : unselected).push_back(object);
+        }
+        if (added.contains(id)) {
+            continue;
+        }
+        if (now.name != old.name) {
+            send(object, QAccessible::NameChanged);
+        }
+        if (now.description != old.description) {
+            send(object, QAccessible::DescriptionChanged);
+        }
+        if (now.text != old.text) {
+            // Only what's different, so that what the user types is echoed.
+            const auto shorter = std::min(old.text.size(), now.text.size());
+            qsizetype before = 0, after = 0;
+            while (before < shorter && old.text.at(before) == now.text.at(before)) {
+                ++before;
+            }
+            while (after < shorter - before && old.text.at(old.text.size() - 1 - after) == now.text.at(now.text.size() - 1 - after)) {
+                ++after;
+            }
+            QAccessibleTextUpdateEvent event(object,
+                                             int(before),
+                                             old.text.mid(before, old.text.size() - before - after),
+                                             now.text.mid(before, now.text.size() - before - after));
+            event.setCursorPosition(now.caret);
+            QAccessible::updateAccessibility(&event);
+        }
+        if (now.caret != old.caret) {
+            QAccessibleTextCursorEvent event(object, now.caret);
+            QAccessible::updateAccessibility(&event);
+        }
+        if (now.selectionStart != old.selectionStart || now.selectionEnd != old.selectionEnd) {
+            QAccessibleTextSelectionEvent event(object, now.selectionStart, now.selectionEnd);
+            QAccessible::updateAccessibility(&event);
+        }
+        if (now.num && now.num != old.num) {
+            QAccessibleValueChangeEvent event(object, *now.num);
+            QAccessible::updateAccessibility(&event);
+        }
+        // Qt passes on one state per event.
+        if (now.checked != old.checked) {
+            QAccessible::State state;
+            state.checked = true;
+            QAccessibleStateChangeEvent event(object, state);
+            QAccessible::updateAccessibility(&event);
+        }
+        if (now.disabled != old.disabled) {
+            QAccessible::State state;
+            state.disabled = true;
+            QAccessibleStateChangeEvent event(object, state);
+            QAccessible::updateAccessibility(&event);
+        }
+    }
+
+    // What's selected when a list appears isn't news.
+    const auto isNews = [&](SemanticNode *object) {
+        auto *const parent = object->parent();
+        return std::ranges::none_of(added, [&](quint32 id) {
+            return _nodes.value(id) == parent;
+        });
+    };
+    for (auto *const object : unselected) {
+        send(object, QAccessible::SelectionRemove);
+    }
+    for (auto *const object : selected) {
+        if (isNews(object)) {
+            send(object, QAccessible::SelectionAdd);
+        }
+    }
+
+    if (_display->hasFocus() && (_focus != oldFocus || added.contains(_focus))) {
+        send(_nodes.value(_focus), QAccessible::Focus);
+    }
+
+    // A current item that isn't in a list where it can count as selected
+    // has to be announced instead.
+    if (_active != 0 && _active != _focus && !isSelected(_active)) {
+        const auto said = std::pair(_active, textIn(_active));
+        if (_activeSaid != said && !said.second.isEmpty()) {
+            announce(said.second, false);
+        }
+        _activeSaid = said;
+    } else {
+        _activeSaid.reset();
+    }
+
+    // Live regions. What's there when a program appears isn't news, unless
+    // it's an alert.
+    QHash<quint32, QString> live;
+    for (const auto id : order) {
+        const auto liveness = tree->get(id)->liveness();
+        if (liveness == Live::Off) {
+            continue;
+        }
+        const QString text = textIn(id);
+        live[id] = text;
+        const auto old = _live.constFind(id);
+        const bool news = old != _live.cend() ? *old != text : !first || liveness == Live::Assertive;
+        if (news && !text.isEmpty()) {
+            announce(text, liveness == Live::Assertive);
+        }
+    }
+    _live = live;
+}
+
+// Only the terminal in use gets to speak. It speaks through the node with the
+// focus, because Orca drops announcements from elsewhere.
+void SemanticTreeView::announce(const QString &text, bool assertive)
+{
+#if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
+    if (!_display->hasFocus()) {
+        return;
+    }
+    auto *const from = focus();
+    QAccessibleAnnouncementEvent event(from ? from : QAccessible::queryAccessibleInterface(_display), text);
+    event.setPoliteness(assertive ? QAccessible::AnnouncementPoliteness::Assertive : QAccessible::AnnouncementPoliteness::Polite);
+    QAccessible::updateAccessibility(&event);
+#else
+    Q_UNUSED(text)
+    Q_UNUSED(assertive)
+#endif
+}
+
+#include "moc_SemanticTreeView.cpp"

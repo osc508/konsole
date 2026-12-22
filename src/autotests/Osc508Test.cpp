@@ -1,0 +1,230 @@
+/*
+    SPDX-FileCopyrightText: 2026 Henry Catalini Smith <henry@catalinismith.se>
+
+    SPDX-License-Identifier: GPL-2.0-or-later
+*/
+
+// Runs the shared examples of https://github.com/osc508/spec (tests/), which
+// are copied to data/osc508, and checks what the program is told.
+
+#include <QTest>
+
+#include <fstream>
+
+#include <nlohmann/json.hpp>
+
+#include "../Vt102Emulation.h"
+#include "../osc508/SemanticTree.h"
+
+using json = nlohmann::json;
+using namespace Konsole;
+using namespace Konsole::Osc508;
+
+namespace
+{
+static json
+to_json(Node const& n)
+{
+    auto j = json{{"id", n.id}, {"role", n.role}, {"children", n.children},
+              {"labelled_by", n.labelled_by}, {"described_by", n.described_by},
+              {"controls", n.controls}, {"actions", n.actions},
+              {"busy", n.busy}, {"disabled", n.disabled}, {"hidden", n.hidden},
+              {"required", n.required}, {"invalid", n.invalid},
+              {"protected", n.is_protected}, {"multiline", n.multiline},
+              {"multiselectable", n.multiselectable}, {"readonly", n.readonly}};
+    auto const put = [&](char const* name, auto const& v) { if (v) j[name] = *v; };
+    put("label", n.label); put("value", n.value); put("description", n.description);
+    put("placeholder", n.placeholder); put("lang", n.lang);
+    put("selected", n.selected); put("expanded", n.expanded); put("pressed", n.pressed);
+    put("num", n.num); put("min", n.min); put("max", n.max); put("step", n.step);
+    put("pos", n.pos); put("size", n.size); put("level", n.level);
+    put("rows", n.rows); put("cols", n.cols); put("row", n.row); put("col", n.col);
+    put("active", n.active); put("bounds", n.bounds);
+    if (n.checked)
+        j["checked"] = *n.checked == Checked::Mixed ? json("mixed") : json(*n.checked == Checked::True);
+    if (n.live)
+        j["live"] = *n.live == Live::Off ? "off" : *n.live == Live::Polite ? "polite" : "assertive";
+    if (n.sel)
+        j["sel"] = {{"anchor", n.sel->anchor}, {"focus", n.sel->focus}};
+    for (auto const& [id, label] : n.custom_actions)
+        j["custom_actions"].push_back({{"id", id}, {"label", label}});
+    return j;
+}
+
+static json
+to_json(Tree const& t)
+{
+    auto j = json{{"name", t.name}, {"seq", t.seq}, {"root", t.root}, {"focus", t.focus},
+              {"presentation", t.supplement ? "supplement" : "replace"}};
+    if (t.region)
+        j["region"] = {{"rows", t.region->rows}, {"cursor", t.region->cursor}};
+    for (auto const& [id, node] : t.nodes)
+        j["nodes"][std::to_string(id)] = to_json(*node);
+    return j;
+}
+
+/* Whether @got has what @want lists. Absent, false and empty are the same. */
+static bool
+matches(json const& want, json const& got)
+{
+    if (want.is_null())
+        return got.is_null() || got == false || (got.is_array() && got.empty());
+    if (want.is_object()) {
+        if (!got.is_object())
+            return false;
+        for (auto const& [key, v] : want.items())
+            if (!matches(v, got.contains(key) ? got[key] : json{}))
+                return false;
+        return true;
+    }
+    if (want.is_array()) {
+        if (!got.is_array() || want.size() != got.size())
+            return want.empty() && got.is_null();
+        for (auto i = size_t{0}; i < want.size(); ++i)
+            if (!matches(want[i], got[i]))
+                return false;
+        return true;
+    }
+    if (want == false && got.is_null())
+        return true;
+    return want == got;
+}
+
+json examples(const char *name)
+{
+    std::ifstream file(QFINDTESTDATA(QStringLiteral("data/osc508/") + QString::fromLatin1(name)).toStdString());
+    return json::parse(file);
+}
+
+class TestEmulation : public Vt102Emulation
+{
+public:
+    TestEmulation()
+    {
+        reset();
+        setCodec(Utf8Codec);
+    }
+};
+
+QByteArray osc(const char *params, const json &payload)
+{
+    return QByteArray("\033]508;") + params + ';' + QByteArray::fromStdString(payload.dump()).toBase64() + "\033\\";
+}
+}
+
+class Osc508Test : public QObject
+{
+    Q_OBJECT
+
+private Q_SLOTS:
+    void updates_data()
+    {
+        QTest::addColumn<QByteArray>("example");
+        for (const auto &c : examples("updates.json")) {
+            QTest::newRow(c["name"].get<std::string>().c_str()) << QByteArray::fromStdString(c.dump());
+        }
+    }
+
+    void updates()
+    {
+        QFETCH(QByteArray, example);
+        const auto c = json::parse(example.toStdString());
+        std::shared_ptr<const Tree> before;
+        for (const auto &update : c.value("before", json::array())) {
+            before = apply_update(before.get(), update.get<std::string>()).tree;
+        }
+        const auto r = apply_update(before.get(), c["update"].get<std::string>());
+        QCOMPARE(QByteArray(r.result == Result::Applied ? "applied" : r.result == Result::Rejected ? "rejected" : "incomplete"),
+                 QByteArray::fromStdString(c["result"].get<std::string>()));
+        if (r.tree && c.contains("expect")) {
+            QVERIFY(matches(c["expect"], to_json(*r.tree)));
+        }
+    }
+
+    void messages_data()
+    {
+        QTest::addColumn<QByteArray>("example");
+        for (const auto &c : examples("messages.json")) {
+            QTest::newRow(c["name"].get<std::string>().c_str()) << QByteArray::fromStdString(c.dump());
+        }
+    }
+
+    void messages()
+    {
+        QFETCH(QByteArray, example);
+        const auto c = json::parse(example.toStdString());
+        TestEmulation emulation;
+        quint64 now = 0;
+        auto *const tree = emulation.semanticTree();
+        tree->setClock([&] {
+            return now;
+        });
+        auto announced = json::array();
+        connect(tree, &SemanticTree::announced, this, [&](const QString &text, bool assertive) {
+            announced.push_back({{"text", text.toStdString()}, {"priority", assertive ? "assertive" : "polite"}});
+        });
+        tree->setWanted(true);
+        emulation.receiveData("\033[?2508h", 8);
+        for (const auto &write : c["writes"]) {
+            now += write["after"].get<quint64>();
+            const auto bytes = write["bytes"].get<std::string>();
+            emulation.receiveData(bytes.data(), int(bytes.size()));
+        }
+        QCOMPARE(tree->tree() ? json(tree->tree()->seq) : json(), c["expect"]["seq"]);
+        QCOMPARE(announced, c["expect"]["announced"]);
+    }
+
+    void replies()
+    {
+        TestEmulation emulation;
+        auto *const tree = emulation.semanticTree();
+        QByteArray sent;
+        connect(&emulation, &Emulation::sendData, this, [&](const QByteArray &data) {
+            sent += data;
+        });
+        const auto feed = [&](const QByteArray &data) {
+            sent.clear();
+            emulation.receiveData(data.constData(), int(data.size()));
+            return sent;
+        };
+
+        // Detection (§6.1) and enabling (§6.2)
+        QCOMPARE(feed("\033[?2508$p\033[c"), "\033[?2508;2$y\033[?62;1;4c");
+        feed("\033[?2509h");
+        QCOMPARE(feed("\033[?2509$p"), "\033[?2509;2$y");
+        QCOMPARE(feed("\033[?2508h"), "\033[?508;1;1;4;1024;10000;7y");
+        sent.clear();
+        tree->setWanted(true);
+        QCOMPARE(sent, "\033[?508;2y");
+
+        // Actions (§9), only for programs that asked for them
+        const json update{{"full", true}, {"seq", 1}, {"root", 1}, {"focus", 1}, {"name", "test"}, {"nodes", {
+            {{"id", 1}, {"children", {2, 70000}}},
+            {{"id", 2}, {"role", "textbox"}, {"value", ""}, {"actions", {"set_value", "set_selection"}}},
+            {{"id", 70000}, {"role", "button"}, {"actions", {"click"}}, {"custom_actions", {{{"id", 3}, {"label", "Stage"}}}}},
+        }}};
+        feed(osc("t=update:f=1", update));
+        QVERIFY(tree->tree());
+        QVERIFY(!tree->act(70000, "click"));
+        QVERIFY(!tree->setValue(2, QStringLiteral("a")));
+        feed("\033[?2509;2510h");
+        QVERIFY(!tree->act(70000, "focus"));
+        QVERIFY(tree->act(70000, "click"));
+        QCOMPARE(sent, "\033[?508;4;1;4464;1y");
+        sent.clear();
+        QVERIFY(tree->actCustom(70000, 3));
+        QCOMPARE(sent, "\033[?508;4;1;4464;12;3y");
+        sent.clear();
+        QVERIFY(tree->setValue(2, QStringLiteral("cargo\033 t")));
+        QCOMPARE(sent, "\033]508;t=action:node=2:do=set_value;" + QByteArray("{\"value\":\"cargo t\"}").toBase64() + "\033\\");
+
+        // A soft reset ends the session without a word (§6.5).
+        QCOMPARE(feed("\033[!p"), "");
+        QVERIFY(!tree->tree());
+        QCOMPARE(feed("\033[?2510$p"), "\033[?2510;2$y");
+    }
+};
+
+QTEST_MAIN(Osc508Test)
+
+#include "Osc508Test.moc"
