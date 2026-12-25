@@ -4478,8 +4478,9 @@ bool Vt102Emulation::handleKittyKeyEvent(QKeyEvent *event)
         bool first = true;
         for (int i = 0; i < event->text().length(); ++i) {
             uint cp = event->text().at(i).unicode();
-            // Skip control characters except Tab(9), Enter(13), LF(10)
-            if (cp < 0x20 && cp != 9 && cp != 13 && cp != 10) {
+            // The text must not contain control characters, not even those of
+            // Tab, Enter or Ctrl+J. The key code says which key it was.
+            if (cp < 0x20 || (cp >= 0x7f && cp < 0xa0)) {
                 continue;
             }
             if (!first) {

@@ -42,6 +42,7 @@ private Q_SLOTS:
     void testKittyKeyboardReportAllKeys();
     void testKittyKeyboardLegacyKeys();
     void testKittyKeyboardCtrlLetters();
+    void testKittyKeyboardAssociatedText();
     void testKittyKeyboardTextKeys();
 
 private:

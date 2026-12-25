@@ -684,6 +684,38 @@ void Vt102EmulationTest::testKittyKeyboardCtrlLetters()
     QCOMPARE(em.lastSent, QByteArray("\033[100;5u"));
 }
 
+void Vt102EmulationTest::testKittyKeyboardAssociatedText()
+{
+    TestEmulation em;
+    em.reset();
+    em.setCodec(TestEmulation::Utf8Codec);
+
+    // Push flags=25 (disambiguate + report all keys + report associated text)
+    const char push25[] = "\033[>25u";
+    em.receiveData(push25, sizeof(push25) - 1);
+
+    QKeyEvent a(QEvent::KeyPress, Qt::Key_A, Qt::NoModifier, QStringLiteral("a"));
+    em.sendKeyEvent(&a);
+    QCOMPARE(em.lastSent, QByteArray("\033[97;1;97u"));
+
+    // Control characters are never sent as text
+    QKeyEvent ctrlJ(QEvent::KeyPress, Qt::Key_J, Qt::ControlModifier, QStringLiteral("\n"));
+    em.sendKeyEvent(&ctrlJ);
+    QCOMPARE(em.lastSent, QByteArray("\033[106;5u"));
+
+    QKeyEvent enter(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier, QStringLiteral("\r"));
+    em.sendKeyEvent(&enter);
+    QCOMPARE(em.lastSent, QByteArray("\033[13u"));
+
+    QKeyEvent tab(QEvent::KeyPress, Qt::Key_Tab, Qt::NoModifier, QStringLiteral("\t"));
+    em.sendKeyEvent(&tab);
+    QCOMPARE(em.lastSent, QByteArray("\033[9u"));
+
+    QKeyEvent backspace(QEvent::KeyPress, Qt::Key_Backspace, Qt::NoModifier, QStringLiteral("\x7f"));
+    em.sendKeyEvent(&backspace);
+    QCOMPARE(em.lastSent, QByteArray("\033[127u"));
+}
+
 void Vt102EmulationTest::testKittyKeyboardTextKeys()
 {
     // --- Flag 1 (disambiguate): text keys with non-shift modifiers use CSI u ---
