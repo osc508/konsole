@@ -212,6 +212,19 @@ public:
         _view = nullptr;
     }
 
+    // It's no longer in the tree, but still there for whoever was on it, in
+    // what's left of where it was.
+    void leave(quint32 parent)
+    {
+        _left = true;
+        _leftParent = parent;
+    }
+
+    quint32 leftParent() const
+    {
+        return _leftParent;
+    }
+
     Told now() const
     {
         Told t;
@@ -238,7 +251,7 @@ public:
 
     bool isValid() const override
     {
-        return node() != nullptr;
+        return _left ? _view != nullptr : node() != nullptr;
     }
 
     QObject *object() const override
@@ -256,7 +269,7 @@ public:
         if (!_view) {
             return nullptr;
         }
-        if (auto *const parent = _view->interfaceFor(_view->_parents.value(_id))) {
+        if (auto *const parent = _view->interfaceFor(_left ? _leftParent : _view->_parents.value(_id))) {
             return parent;
         }
         return QAccessible::queryAccessibleInterface(_view->_display);
@@ -317,9 +330,27 @@ public:
             }
         };
         // Qt's relations say what the other object is to this one.
-        add(n->labelled_by, QAccessible::Label);
+        // With several labels the name has them all, and Orca would say the
+        // first of them as well.
+        if (!n->label && n->labelled_by.size() == 1) {
+            add(n->labelled_by, QAccessible::Label);
+        }
         add(n->controls, QAccessible::Controlled);
         add(n->described_by, QAccessible::DescriptionFor);
+        // Both ways, because Orca reads the texts in a dialog that aren't
+        // the label of something.
+        const auto addThoseThatName = [&](auto field, QAccessible::Relation relation) {
+            if (!(match & relation)) {
+                return;
+            }
+            for (const auto &[id, other] : _view->_tree->nodes) {
+                if (std::ranges::find((*other).*field, _id) != ((*other).*field).end()) {
+                    add({id}, relation);
+                }
+            }
+        };
+        addThoseThatName(&Node::labelled_by, QAccessible::Labelled);
+        addThoseThatName(&Node::described_by, QAccessible::Described);
         if (match & QAccessible::Controller) {
             for (const auto &[id, other] : _view->_tree->nodes) {
                 if (std::ranges::find(other->controls, _id) != other->controls.end()) {
@@ -334,7 +365,7 @@ public:
     {
         const Node *const n = node();
         if (!n) {
-            return {};
+            return _left && t == QAccessible::Name ? told.name : QString();
         }
         switch (t) {
         case QAccessible::Name:
@@ -705,12 +736,13 @@ public:
 private:
     const Node *node() const
     {
-        return _view ? _view->node(_id) : nullptr;
+        // Another node may have the id by now.
+        return _view && !_left ? _view->node(_id) : nullptr;
     }
 
     QList<quint32> childIds() const
     {
-        return _view ? _view->childrenOf(_id) : QList<quint32>();
+        return _view && !_left ? _view->childrenOf(_id) : QList<quint32>();
     }
 
     bool accepts(std::string_view action) const
@@ -743,6 +775,8 @@ private:
     SemanticTreeView *_view;
     const quint32 _id;
     const QAccessible::Role _role;
+    bool _left = false;
+    quint32 _leftParent = 0;
 
 public:
     const QAccessible::Id accessibleId;
@@ -773,6 +807,12 @@ SemanticTreeView::SemanticTreeView(SemanticTree *tree, TerminalDisplay *display)
             announce(text, assertive);
         });
 
+    _leftTimer.setSingleShot(true);
+    _leftTimer.setInterval(1000);
+    connect(&_leftTimer, &QTimer::timeout, this, &SemanticTreeView::letGo);
+    _later.setSingleShot(true);
+    connect(&_later, &QTimer::timeout, this, &SemanticTreeView::queueRefresh);
+
     QAccessible::installActivationObserver(this);
     tree->setWanted(QAccessible::isActive());
     queueRefresh();
@@ -781,6 +821,7 @@ SemanticTreeView::SemanticTreeView(SemanticTree *tree, TerminalDisplay *display)
 SemanticTreeView::~SemanticTreeView()
 {
     QAccessible::removeActivationObserver(this);
+    letGo();
     const auto nodes = std::exchange(_nodes, {});
     for (auto *const node : nodes) {
         node->detach();
@@ -925,10 +966,33 @@ QRect SemanticTreeView::rectOf(quint32 id) const
     return QRect(_display->mapToGlobal(rect.topLeft()), rect.size());
 }
 
+void SemanticTreeView::letGo()
+{
+    _leftTimer.stop();
+    if (auto *const object = std::exchange(_left, nullptr)) {
+        QAccessible::deleteAccessibleInterface(object->accessibleId);
+    }
+}
+
 void SemanticTreeView::refresh()
 {
     const auto tree = _source ? _source->tree() : nullptr;
     const bool first = _nodes.isEmpty();
+
+    // Programs take their tree away before they clear the screen, and Orca
+    // would read what they had drawn. So the last tree stays for a moment.
+    if (tree || first) {
+        _ending = false;
+    } else {
+        if (!std::exchange(_ending, true)) {
+            _end.setRemainingTime(300);
+        }
+        if (!_end.hasExpired()) {
+            _later.start(int(_end.remainingTime()) + 1);
+            return;
+        }
+        _ending = false;
+    }
 
     // The nodes that are shown: reachable, and not hidden
     std::set<quint32> shown;
@@ -967,6 +1031,27 @@ void SemanticTreeView::refresh()
             gone.insert(id);
         }
     }
+
+    // A screen reader compares where the focus was with where it is now, and
+    // only says what's new around it. By the time it does, the node that had
+    // the focus can be gone, such as an item that was filtered out or scrolled
+    // away, and then it reads the window's title and everything else around the
+    // new one again. So it stays for a moment, in what's left of where it was.
+    if (_left && gone.contains(_left->leftParent())) {
+        letGo();
+    }
+    if (!shown.empty() && gone.contains(_focus)) {
+        letGo();
+        auto parent = _parents.value(_focus);
+        while (gone.contains(parent)) {
+            parent = _parents.value(parent);
+        }
+        gone.erase(_focus);
+        _left = _nodes.take(_focus);
+        _left->leave(parent);
+        _leftTimer.start();
+    }
+
     QList<SemanticNode *> below;
     for (const auto id : gone) {
         auto *const object = _nodes.value(id);
@@ -983,6 +1068,9 @@ void SemanticTreeView::refresh()
     for (const auto id : gone) {
         _nodes.remove(id);
     }
+
+    const Node *const was = node(_focus);
+    const auto wasChecked = was ? was->checked : std::nullopt;
 
     // Move to the new tree.
     _tree = tree;
@@ -1133,6 +1221,17 @@ void SemanticTreeView::refresh()
         _activeSaid = said;
     } else {
         _activeSaid.reset();
+        // Nothing says what's selected in a list that has just appeared, such
+        // as the first result when a search opens.
+        if (_active != 0 && _active != _focus && _focus != oldFocus && !isNews(_nodes.value(_active))) {
+            announce(textIn(_active), false);
+        }
+    }
+
+    // Ticking an item often changes a count too. Orca says the count first,
+    // unless it comes a little later.
+    if (_focus == oldFocus && !added.contains(_focus) && tree->get(_focus)->checked != wasChecked) {
+        _quiet.setRemainingTime(150);
     }
 
     // Live regions. What's there when a program appears isn't news, unless
@@ -1147,9 +1246,19 @@ void SemanticTreeView::refresh()
         live[id] = text;
         const auto old = _live.constFind(id);
         const bool news = old != _live.cend() ? *old != text : !first || liveness == Live::Assertive;
-        if (news && !text.isEmpty()) {
-            announce(text, liveness == Live::Assertive);
+        if (!news || text.isEmpty()) {
+            continue;
         }
+        if (liveness != Live::Assertive && !_quiet.hasExpired()) {
+            if (old != _live.cend()) {
+                live[id] = *old;
+            } else {
+                live.remove(id);
+            }
+            _later.start(int(_quiet.remainingTime()) + 1);
+            continue;
+        }
+        announce(text, liveness == Live::Assertive);
     }
     _live = live;
 }

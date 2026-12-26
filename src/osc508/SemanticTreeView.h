@@ -8,6 +8,7 @@
 #define SEMANTICTREEVIEW_H
 
 #include <QAccessible>
+#include <QDeadlineTimer>
 #include <QHash>
 #include <QObject>
 #include <QPointer>
@@ -55,6 +56,7 @@ private:
 
     void queueRefresh();
     void refresh();
+    void letGo();
     void announce(const QString &text, bool assertive);
 
     // What the tree says about a node, as it's shown
@@ -76,6 +78,15 @@ private:
     QHash<quint32, quint32> _parents;
     QHash<quint32, SemanticNode *> _nodes;
     quint32 _focus = 0;
+    // The node that had the focus and went, for a moment
+    SemanticNode *_left = nullptr;
+    QTimer _leftTimer;
+    // Until when only alerts are announced
+    QDeadlineTimer _quiet;
+    QTimer _later;
+    // The tree is gone, and until when the last one stays
+    bool _ending = false;
+    QDeadlineTimer _end;
     // The current item of the node with the focus
     quint32 _active = 0;
     std::optional<std::pair<quint32, QString>> _activeSaid;
