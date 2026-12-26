@@ -977,6 +977,33 @@ void SemanticTreeView::letGo()
 void SemanticTreeView::refresh()
 {
     const auto tree = _source ? _source->tree() : nullptr;
+
+    // A tree that comes while the last one is kept is another program's. Its
+    // nodes can have the same ids, and a screen reader wouldn't notice that a
+    // new dialog has taken the place of the old one.
+    if (tree && _ending && !_nodes.isEmpty()) {
+        letGo();
+        QList<SemanticNode *> below;
+        for (auto it = _nodes.cbegin(); it != _nodes.cend(); ++it) {
+            if (_nodes.contains(_parents.value(it.key()))) {
+                below << it.value();
+            } else {
+                QAccessible::deleteAccessibleInterface(it.value()->accessibleId);
+            }
+        }
+        for (auto *const object : std::as_const(below)) {
+            object->detach();
+            QAccessible::deleteAccessibleInterface(object->accessibleId);
+        }
+        _nodes.clear();
+        _parents.clear();
+        _shown.clear();
+        _focus = 0;
+        _active = 0;
+        _activeSaid.reset();
+        _live.clear();
+    }
+
     const bool first = _nodes.isEmpty();
 
     // Programs take their tree away before they clear the screen, and Orca
