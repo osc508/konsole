@@ -10,6 +10,7 @@
 
 // Standard
 #include <cstdio>
+#include <utility>
 
 // Qt
 #include <QApplication>
@@ -28,6 +29,7 @@
 
 // Konsole
 #include "EscapeSequenceUrlExtractor.h"
+#include "osc508/SemanticTree.h"
 #include "session/Session.h"
 #include "session/SessionController.h"
 #include "session/SessionManager.h"
@@ -85,8 +87,11 @@ Vt102Emulation::Vt102Emulation()
     , _pendingSessionAttributesUpdates(QHash<int, QString>())
     , _sessionAttributesUpdateTimer(new QTimer(this))
     , _reportFocusEvents(false)
+    , _semanticTree(new SemanticTree(this))
     , player(nullptr)
 {
+    connect(_semanticTree, &SemanticTree::reply, this, &Vt102Emulation::sendString);
+
     _sessionAttributesUpdateTimer->setSingleShot(true);
     QObject::connect(_sessionAttributesUpdateTimer, &QTimer::timeout, this, &Konsole::Vt102Emulation::updateSessionAttributes);
 
@@ -162,6 +167,8 @@ void Vt102Emulation::reset(bool softReset, bool preservePrompt)
     // Save the current codec so we can set it later.
     // Ideally we would want to use the profile setting
     const QByteArray currentCodec(encoder().name());
+
+    _semanticTree->end();
 
     resetTokenizer();
     if (softReset) {
@@ -513,6 +520,10 @@ void Vt102Emulation::esc_dispatch(const uint cc)
 {
     if (_ignore)
         return;
+    if (std::exchange(_semanticTreePending, false) && cc == '\\' && _nIntermediate == 0) {
+        processSemanticTree(2);
+        return;
+    }
     if (_nIntermediate == 0) {
         processToken(token_esc(cc), 0, 0);
     } else if (_nIntermediate == 1) {
@@ -562,6 +573,13 @@ void Vt102Emulation::csi_dispatch(const uint cc)
     if (_ignore || (params.hasSubParams && cc != 'm' && cc != 'u')) // Be conservative for now
         return;
 
+    // DECRQM. Konsole doesn't answer it for its other modes.
+    if (cc == 'p' && tokenBufferPos != 0 && tokenBuffer[0] == '?' && _nIntermediate == 1 && _intermediate[0] == '$'
+        && Osc508::Session::is_mode(params.value[0])) {
+        _semanticTree->reportMode(params.value[0]);
+        return;
+    }
+
     if ((tokenBufferPos == 0 || (tokenBuffer[0] != '?' && tokenBuffer[0] != '!' && tokenBuffer[0] != '=' && tokenBuffer[0] != '>')) && cc < 256
         && (charClass[cc] & CPN) == CPN && _nIntermediate == 0) {
         processToken(token_csi_pn(cc), params.value[0], params.value[1]);
@@ -581,6 +599,9 @@ void Vt102Emulation::csi_dispatch(const uint cc)
     } else {
         for (int i = 0; i <= params.count; i++) {
             if (tokenBufferPos != 0 && tokenBuffer[0] == '?') {
+                if ((cc == 'h' || cc == 'l') && _nIntermediate == 0 && Osc508::Session::is_mode(params.value[i])) {
+                    _semanticTree->setMode(params.value[i], cc == 'h', _currentScreen == _screen[1]);
+                }
                 processToken(token_csi_pr(cc, params.value[i]), i, 0);
             } else if (tokenBufferPos != 0 && tokenBuffer[0] == '<') {
                 processToken(token_csi_pl(cc), params.value[0], params.value[1]);
@@ -667,8 +688,24 @@ void Vt102Emulation::osc_put(const uint cc)
     }
 }
 
+void Vt102Emulation::processSemanticTree(size_t terminatorLength)
+{
+    const size_t length = 2 + _semanticTreeData.size() + terminatorLength;
+    _semanticTree->sequence(std::exchange(_semanticTreeData, {}).mid(4), length);
+}
+
 void Vt102Emulation::osc_end(const uint cc)
 {
+    if (tokenBufferPos >= 4 && tokenBuffer[0] == '5' && tokenBuffer[1] == '0' && tokenBuffer[2] == '8' && tokenBuffer[3] == ';') {
+        _semanticTreeData = QString::fromUcs4(tokenBuffer.constData(), tokenBufferPos).toUtf8();
+        if (cc == 0x1B) {
+            _semanticTreePending = true;
+        } else {
+            processSemanticTree(1);
+        }
+        return;
+    }
+
     // This runs two times per link, the first prepares the link to be read,
     // the second finalizes it. The escape sequence is in two parts
     //  start: '\e ] 8 ; <id-path> ; <url-part> \e \\'
@@ -775,6 +812,7 @@ void Vt102Emulation::receiveChars(const QVector<uint> &chars)
             // First, process characters that act the same on all states, i.e.
             // coming from "anywhere" in the VT100.net diagram.
             if (cc == 0x1B) {
+                _semanticTreePending = false;
                 switchState(Escape, cc);
                 clear();
             } else if (cc == 0x9B) {
@@ -1192,6 +1230,10 @@ void Vt102Emulation::processSessionAttributeRequest(const int tokenSize, const u
         return;
     }
     if (attribute == SemanticPrompts) {
+        if (value.startsWith(QLatin1Char('A')) || value.startsWith(QLatin1Char('D'))) {
+            // The program that sent a tree has gone.
+            _semanticTree->end();
+        }
         if (value[0] == QLatin1Char('A') || value[0] == QLatin1Char('N') || value[0] == QLatin1Char('P')) {
             _currentScreen->setReplMode(REPL_PROMPT);
         }
@@ -2349,6 +2391,13 @@ void Vt102Emulation::processToken(int token, int p, int q)
 
     case token_csi_pr('h', 2026):           setMode      (MODE_SynchronizedUpdate); break; //ITERM2
     case token_csi_pr('l', 2026):         resetMode      (MODE_SynchronizedUpdate); break; //ITERM2
+
+    case token_csi_pr('h', 2508) :
+    case token_csi_pr('h', 2509) :
+    case token_csi_pr('h', 2510) :
+    case token_csi_pr('l', 2508) :
+    case token_csi_pr('l', 2509) :
+    case token_csi_pr('l', 2510) : break; // OSC 508, in csi_dispatch()
 
     case token_csi_pr('S',    1) : if(!p) sixelQuery        (1          ); break;
     case token_csi_pr('S',    2) : if(!p) sixelQuery        (2          ); break;
@@ -3622,6 +3671,7 @@ void Vt102Emulation::resetMode(int m)
     case MODE_AppScreen:
         _screen[0]->clearSelection();
         setScreen(0);
+        _semanticTree->screenChanged(false);
         if (_currentScreen && _currentScreen->currentTerminalDisplay()) {
             _currentScreen->currentTerminalDisplay()->update();
         }
@@ -4428,8 +4478,9 @@ bool Vt102Emulation::handleKittyKeyEvent(QKeyEvent *event)
         bool first = true;
         for (int i = 0; i < event->text().length(); ++i) {
             uint cp = event->text().at(i).unicode();
-            // Skip control characters except Tab(9), Enter(13), LF(10)
-            if (cp < 0x20 && cp != 9 && cp != 13 && cp != 10) {
+            // The text must not contain control characters, not even those of
+            // Tab, Enter or Ctrl+J. The key code says which key it was.
+            if (cp < 0x20 || (cp >= 0x7f && cp < 0xa0)) {
                 continue;
             }
             if (!first) {

@@ -71,6 +71,7 @@
 #include "history/HistoryTypeNone.h"
 #include "history/compact/CompactHistoryType.h"
 #include "konsoledebug.h"
+#include "osc508/SemanticTree.h"
 #include "profile/Profile.h"
 #include "profile/ProfileManager.h"
 
@@ -124,8 +125,12 @@ Session::Session(QObject *parent)
 #endif
 
     // create emulation backend
-    _emulation = new Vt102Emulation();
+    auto *const emulation = new Vt102Emulation();
+    _emulation = emulation;
     _emulation->reset();
+    emulation->semanticTree()->setForeground([this] {
+        return _shellProcess ? _shellProcess->foregroundProcessGroup() : 0;
+    });
 
     connect(_emulation, &Konsole::Emulation::sessionAttributeChanged, this, &Konsole::Session::setSessionAttribute);
     connect(_emulation, &Konsole::Emulation::osc777Received, this, &Konsole::Session::handleOsc777);
@@ -352,6 +357,11 @@ void Session::addView(TerminalDisplay *widget)
     widget->setBracketedPasteMode(_emulation->programBracketedPasteMode());
 
     widget->setScreenWindow(_emulation->createWindow());
+#ifndef QT_NO_ACCESSIBILITY
+    if (auto *const emulation = qobject_cast<Vt102Emulation *>(_emulation)) {
+        widget->setSemanticTree(emulation->semanticTree());
+    }
+#endif
 
     _emulation->setCurrentTerminalDisplay(widget);
 

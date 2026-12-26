@@ -96,6 +96,9 @@ set_package_properties(KF6DocTools PROPERTIES DESCRIPTION
 
 find_package(ICU 61.0 COMPONENTS uc i18n REQUIRED)
 
+# For OSC 508. QJsonDocument can't tell which numbers are integers.
+find_package(nlohmann_json REQUIRED)
+
 option(WITH_KAPSULE "Build with Kapsule container support" OFF)
 if(WITH_KAPSULE)
     find_package(QCoro6 REQUIRED COMPONENTS Core)

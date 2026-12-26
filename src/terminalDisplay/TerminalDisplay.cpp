@@ -8,6 +8,7 @@
 // Own
 #include "terminalDisplay/TerminalDisplay.h"
 #include "KonsoleSettings.h"
+#include "osc508/SemanticTreeView.h"
 
 // Config
 #include "config-konsole.h"
@@ -350,6 +351,11 @@ TerminalDisplay::TerminalDisplay(QWidget *parent)
 
 TerminalDisplay::~TerminalDisplay()
 {
+#ifndef QT_NO_ACCESSIBILITY
+    // While it can still say what goes
+    delete std::exchange(_semanticTreeView, nullptr);
+#endif
+
     disconnect(_blinkTextTimer);
     disconnect(_blinkCursorTimer);
 
@@ -678,6 +684,11 @@ void TerminalDisplay::updateImage()
     delete[] dirtyMask;
 
 #ifndef QT_NO_ACCESSIBILITY
+    if (_semanticTreeView && _semanticTreeView->replacesText()) {
+        // The program describes itself, so its text isn't news.
+        return;
+    }
+
     QAccessibleEvent dataChangeEvent(this, QAccessible::VisibleDataChanged);
     QAccessible::updateAccessibility(&dataChangeEvent);
     QAccessibleTextCursorEvent cursorEvent(this, _usedColumns * screenWindow()->screen()->getCursorY() + screenWindow()->screen()->getCursorX());
@@ -1062,6 +1073,12 @@ void TerminalDisplay::focusOutEvent(QFocusEvent *)
     // suppress further text blinking
     _blinkTextTimer->stop();
     Q_ASSERT(!_textBlinking);
+
+#ifndef QT_NO_ACCESSIBILITY
+    if (_semanticTreeView) {
+        _semanticTreeView->focusChanged();
+    }
+#endif
 }
 
 void TerminalDisplay::focusInEvent(QFocusEvent *)
@@ -1075,6 +1092,12 @@ void TerminalDisplay::focusInEvent(QFocusEvent *)
     if (_allowBlinkingText && _hasTextBlinker) {
         _blinkTextTimer->start();
     }
+
+#ifndef QT_NO_ACCESSIBILITY
+    if (_semanticTreeView) {
+        _semanticTreeView->focusChanged();
+    }
+#endif
 }
 
 void TerminalDisplay::blinkTextEvent()
@@ -3011,7 +3034,7 @@ void TerminalDisplay::keyPressEvent(QKeyEvent *event)
     Q_EMIT keyPressedSignal(event);
 
 #ifndef QT_NO_ACCESSIBILITY
-    if (!_readOnly) {
+    if (!_readOnly && !(_semanticTreeView && _semanticTreeView->replacesText())) {
         QAccessibleTextCursorEvent textCursorEvent(this, _usedColumns * screenWindow()->screen()->getCursorY() + screenWindow()->screen()->getCursorX());
         QAccessible::updateAccessibility(&textCursorEvent);
     }
@@ -3303,6 +3326,14 @@ void TerminalDisplay::setSessionController(SessionController *controller)
                 this, QOverload<>::of(&QWidget::update));
     }
 }
+
+#ifndef QT_NO_ACCESSIBILITY
+void TerminalDisplay::setSemanticTree(SemanticTree *tree)
+{
+    delete _semanticTreeView;
+    _semanticTreeView = new SemanticTreeView(tree, this);
+}
+#endif
 
 SessionController *TerminalDisplay::sessionController()
 {

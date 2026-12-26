@@ -140,6 +140,10 @@ target_sources(konsoleprivate PRIVATE
     filterHotSpots/UrlFilterHotspot.cpp
     filterHotSpots/ColorFilter.cpp
     filterHotSpots/ColorFilterHotSpot.cpp
+    osc508/Osc508.cpp
+    osc508/SemanticTree.cpp
+    osc508/SemanticTreeView.cpp
+
     history/HistoryFile.cpp
     history/HistoryScroll.cpp
     history/HistoryScrollFile.cpp
@@ -243,6 +247,9 @@ if(KONSOLE_HAVE_XKBCOMMON)
     target_link_libraries(konsoleprivate PRIVATE ${XKBCOMMON_LIBRARIES})
 endif()
 
+# The parser gives up on an invalid update by throwing.
+kde_source_files_enable_exceptions(osc508/Osc508.cpp)
+
 target_link_libraries(konsoleprivate
     PUBLIC
         KF6::ConfigCore
@@ -267,6 +274,7 @@ target_link_libraries(konsoleprivate
         KF6::WindowSystem
         Qt::Multimedia
         Qt::PrintSupport
+        nlohmann_json::nlohmann_json
         ICU::uc
         ICU::i18n
 )
