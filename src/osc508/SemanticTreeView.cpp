@@ -794,16 +794,14 @@ SemanticTreeView::SemanticTreeView(SemanticTree *tree, TerminalDisplay *display)
     _refresh.setInterval(0);
     connect(&_refresh, &QTimer::timeout, this, &SemanticTreeView::refresh);
     connect(tree, &SemanticTree::treeChanged, this, &SemanticTreeView::queueRefresh);
+    connect(tree, &SemanticTree::textReleased, display, &TerminalDisplay::reportHeldText);
     connect(
         tree,
         &SemanticTree::announced,
         this,
         [this](const QString &text, bool assertive) {
             // It's about what the program shows now.
-            if (_refresh.isActive()) {
-                _refresh.stop();
-                refresh();
-            }
+            flush();
             announce(text, assertive);
         });
 
@@ -849,6 +847,19 @@ QAccessibleInterface *SemanticTreeView::focus() const
 bool SemanticTreeView::replacesText() const
 {
     return root() && !_tree->supplement;
+}
+
+bool SemanticTreeView::holdsText() const
+{
+    return _source && _source->holdsText();
+}
+
+void SemanticTreeView::flush()
+{
+    if (_refresh.isActive()) {
+        _refresh.stop();
+        refresh();
+    }
 }
 
 void SemanticTreeView::focusChanged()

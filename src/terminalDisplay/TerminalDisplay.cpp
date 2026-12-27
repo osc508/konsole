@@ -684,32 +684,7 @@ void TerminalDisplay::updateImage()
     delete[] dirtyMask;
 
 #ifndef QT_NO_ACCESSIBILITY
-    if (_semanticTreeView && _semanticTreeView->replacesText()) {
-        // The program describes itself, so its text isn't news.
-        return;
-    }
-
-    QAccessibleEvent dataChangeEvent(this, QAccessible::VisibleDataChanged);
-    QAccessible::updateAccessibility(&dataChangeEvent);
-    QAccessibleTextCursorEvent cursorEvent(this, _usedColumns * screenWindow()->screen()->getCursorY() + screenWindow()->screen()->getCursorX());
-    QAccessible::updateAccessibility(&cursorEvent);
-
-    if (startDirtyIndex && endDirtyIndex) {
-        const auto maxIndex = _usedLines * _usedColumns;
-
-        // Ensure our indices are in-bounds. It can happen that we have more dirty cells than are on the display. Notably when shrinking the window
-        // we may have output stream past the current Display region. Let's make sure we aren't tapping into invalid inices when that happens.
-        startDirtyIndex = qBound(0, *startDirtyIndex, maxIndex);
-        endDirtyIndex = qBound(*startDirtyIndex, *endDirtyIndex, maxIndex);
-
-        Q_ASSERT(endDirtyIndex <= maxIndex);
-        Q_ASSERT(endDirtyIndex >= startDirtyIndex);
-        const QString newText = screenWindow()->screen()->text(
-            *startDirtyIndex, *endDirtyIndex, Screen::PreserveLineBreaks | Screen::IgnoreBlockSelection
-        );
-        QAccessibleTextUpdateEvent textUpdateEvent(this, 0, QString(), newText);
-        QAccessible::updateAccessibility(&textUpdateEvent);
-    }
+    reportText(startDirtyIndex, endDirtyIndex);
 #endif
 }
 void TerminalDisplay::showResizeNotification()
@@ -3034,7 +3009,7 @@ void TerminalDisplay::keyPressEvent(QKeyEvent *event)
     Q_EMIT keyPressedSignal(event);
 
 #ifndef QT_NO_ACCESSIBILITY
-    if (!_readOnly && !(_semanticTreeView && _semanticTreeView->replacesText())) {
+    if (!_readOnly && !(_semanticTreeView && (_semanticTreeView->replacesText() || _semanticTreeView->holdsText()))) {
         QAccessibleTextCursorEvent textCursorEvent(this, _usedColumns * screenWindow()->screen()->getCursorY() + screenWindow()->screen()->getCursorX());
         QAccessible::updateAccessibility(&textCursorEvent);
     }
@@ -3328,6 +3303,57 @@ void TerminalDisplay::setSessionController(SessionController *controller)
 }
 
 #ifndef QT_NO_ACCESSIBILITY
+void TerminalDisplay::reportText(std::optional<int> start, std::optional<int> end)
+{
+    if (_semanticTreeView) {
+        // A tree that came along with this text goes first.
+        _semanticTreeView->flush();
+        if (_semanticTreeView->replacesText()) {
+            // The program describes itself, so its text isn't news.
+            _textIsHeld = false;
+            _heldStart.reset();
+            _heldEnd.reset();
+            return;
+        }
+        if (start && end) {
+            _heldStart = _heldStart ? qMin(*_heldStart, *start) : *start;
+            _heldEnd = _heldEnd ? qMax(*_heldEnd, *end) : *end;
+        }
+        if (_semanticTreeView->holdsText()) {
+            _textIsHeld = true;
+            return;
+        }
+        _textIsHeld = false;
+        start = std::exchange(_heldStart, std::nullopt);
+        end = std::exchange(_heldEnd, std::nullopt);
+    }
+
+    QAccessibleEvent dataChangeEvent(this, QAccessible::VisibleDataChanged);
+    QAccessible::updateAccessibility(&dataChangeEvent);
+    QAccessibleTextCursorEvent cursorEvent(this, _usedColumns * screenWindow()->screen()->getCursorY() + screenWindow()->screen()->getCursorX());
+    QAccessible::updateAccessibility(&cursorEvent);
+
+    if (start && end) {
+        const auto maxIndex = _usedLines * _usedColumns;
+
+        // Ensure our indices are in-bounds. It can happen that we have more dirty cells than are on the display. Notably when shrinking the window
+        // we may have output stream past the current Display region. Let's make sure we aren't tapping into invalid inices when that happens.
+        start = qBound(0, *start, maxIndex);
+        end = qBound(*start, *end, maxIndex);
+
+        const QString newText = screenWindow()->screen()->text(*start, *end, Screen::PreserveLineBreaks | Screen::IgnoreBlockSelection);
+        QAccessibleTextUpdateEvent textUpdateEvent(this, 0, QString(), newText);
+        QAccessible::updateAccessibility(&textUpdateEvent);
+    }
+}
+
+void TerminalDisplay::reportHeldText()
+{
+    if (_textIsHeld) {
+        reportText(std::nullopt, std::nullopt);
+    }
+}
+
 void TerminalDisplay::setSemanticTree(SemanticTree *tree)
 {
     delete _semanticTreeView;

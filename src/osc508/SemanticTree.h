@@ -38,6 +38,11 @@ public:
     // What happens in the terminal
     void setMode(int mode, bool set, bool alternateScreen);
     void reportMode(int mode);
+    /**
+     * Whether the display's text should wait. Only a program that can describe
+     * itself asks about the mode, and many draw before they read the answer.
+     */
+    bool holdsText() const;
     /** An OSC 508: what follows "508;", and the length of the whole sequence. */
     void sequence(const QByteArray &data, size_t length);
     void screenChanged(bool alternateScreen);
@@ -67,17 +72,22 @@ Q_SIGNALS:
     /** Something for the program to read. */
     void reply(const QByteArray &data);
     void treeChanged();
+    /** The wait for a first tree is over, and what was drawn is news. */
+    void textReleased();
     void announced(const QString &text, bool assertive);
 
 private:
     // Sends what the session wants to say, and tells the views what changed.
     void after();
+    void holdText(int milliseconds);
+    void releaseText();
 
     Osc508::Session _session;
     std::shared_ptr<const Osc508::Tree> _lastTree;
     std::function<quint64()> _clock;
     std::function<int()> _foreground;
     QTimer _poll;
+    QTimer _hold;
 };
 
 }

@@ -152,6 +152,8 @@ public:
 #ifndef QT_NO_ACCESSIBILITY
     /** Shows the accessibility tree of the program in the terminal to assistive technologies. */
     void setSemanticTree(SemanticTree *tree);
+    /** Tells screen readers about text that waited for a description. */
+    void reportHeldText();
     SemanticTreeView *semanticTreeView() const
     {
         return _semanticTreeView;
@@ -844,6 +846,11 @@ private: // data members
 
     SessionController *_sessionController = nullptr;
     SemanticTreeView *_semanticTreeView = nullptr;
+    // Reports the text between two indices of the image, or keeps it for later.
+    void reportText(std::optional<int> start, std::optional<int> end);
+    bool _textIsHeld = false;
+    std::optional<int> _heldStart;
+    std::optional<int> _heldEnd;
 
     bool _trimLeadingSpaces = false; // trim leading spaces in selected text
     bool _trimTrailingSpaces = false; // trim trailing spaces in selected text

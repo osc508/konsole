@@ -45,6 +45,10 @@ public:
     QAccessibleInterface *focus() const;
     /** Whether the tree stands in for the display's text. */
     bool replacesText() const;
+    /** Whether text should wait, in case the program is about to describe it. */
+    bool holdsText() const;
+    /** Presents a tree that is waiting now, so that it comes before the text. */
+    void flush();
 
     /** Call when the display gets or loses the focus. */
     void focusChanged();

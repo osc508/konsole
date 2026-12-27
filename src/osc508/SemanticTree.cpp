@@ -22,6 +22,8 @@ SemanticTree::SemanticTree(QObject *parent)
         _session.poll(_foreground ? std::optional<int>(_foreground()) : std::nullopt, _clock());
         after();
     });
+    _hold.setSingleShot(true);
+    connect(&_hold, &QTimer::timeout, this, &SemanticTree::textReleased);
 }
 
 void SemanticTree::setClock(std::function<quint64()> clock)
@@ -41,15 +43,40 @@ void SemanticTree::setMode(int mode, bool set, bool alternateScreen)
     } else if (mode == Osc508::Session::k_mode_text_actions) {
         _session.set_text_actions(set);
     } else if (set) {
+        if (!_session.enabled()) {
+            holdText(1000);
+        }
         _session.enable(alternateScreen, _clock());
     } else {
         _session.end();
+        releaseText();
     }
     after();
 }
 
+void SemanticTree::holdText(int milliseconds)
+{
+    _hold.start(milliseconds);
+}
+
+void SemanticTree::releaseText()
+{
+    if (_hold.isActive()) {
+        _hold.stop();
+        Q_EMIT textReleased();
+    }
+}
+
+bool SemanticTree::holdsText() const
+{
+    return _hold.isActive();
+}
+
 void SemanticTree::reportMode(int mode)
 {
+    if (mode == Osc508::Session::k_mode_session && !_session.enabled()) {
+        holdText(500);
+    }
     Q_EMIT reply("\033[?" + QByteArray::number(mode) + ';' + QByteArray::number(_session.mode_value(mode)) + "$y");
 }
 
@@ -68,6 +95,7 @@ void SemanticTree::screenChanged(bool alternateScreen)
 void SemanticTree::end()
 {
     _session.end();
+    releaseText();
     after();
 }
 
@@ -127,6 +155,9 @@ void SemanticTree::after()
     if (_session.tree() != _lastTree) {
         _lastTree = _session.tree();
         Q_EMIT treeChanged();
+        if (_lastTree) {
+            releaseText();
+        }
     }
     for (const auto &announcement : _session.take_announcements()) {
         Q_EMIT announced(QString::fromStdString(announcement.text), announcement.assertive);
