@@ -30,7 +30,7 @@ to_json(Node const& n)
               {"controls", n.controls}, {"actions", n.actions},
               {"busy", n.busy}, {"disabled", n.disabled}, {"hidden", n.hidden},
               {"required", n.required}, {"invalid", n.invalid},
-              {"protected", n.is_protected}, {"multiline", n.multiline},
+              {"protected", n.is_protected}, {"secret", n.is_protected}, {"multiline", n.multiline},
               {"multiselectable", n.multiselectable}, {"readonly", n.readonly}};
     auto const put = [&](char const* name, auto const& v) { if (v) j[name] = *v; };
     put("label", n.label); put("value", n.value); put("description", n.description);
@@ -39,13 +39,13 @@ to_json(Node const& n)
     put("num", n.num); put("min", n.min); put("max", n.max); put("step", n.step);
     put("pos", n.pos); put("size", n.size); put("level", n.level);
     put("rows", n.rows); put("cols", n.cols); put("row", n.row); put("col", n.col);
-    put("active", n.active); put("bounds", n.bounds);
+    put("active", n.active); put("active_descendant", n.active); put("bounds", n.bounds);
     if (n.checked)
         j["checked"] = *n.checked == Checked::Mixed ? json("mixed") : json(*n.checked == Checked::True);
     if (n.live)
         j["live"] = *n.live == Live::Off ? "off" : *n.live == Live::Polite ? "polite" : "assertive";
     if (n.sel)
-        j["sel"] = {{"anchor", n.sel->anchor}, {"focus", n.sel->focus}};
+        j["sel"] = j["selection"] = {{"anchor", n.sel->anchor}, {"focus", n.sel->focus}};
     for (auto const& [id, label] : n.custom_actions)
         j["custom_actions"].push_back({{"id", id}, {"label", label}});
     return j;
@@ -138,6 +138,39 @@ private Q_SLOTS:
                  QByteArray::fromStdString(c["result"].get<std::string>()));
         if (r.tree && c.contains("expect")) {
             QVERIFY(matches(c["expect"], to_json(*r.tree)));
+        }
+    }
+
+    // Three fields have new names since draft 0.3.22, and the old ones still work.
+    void names_data()
+    {
+        QTest::addColumn<QByteArray>("fields");
+        QTest::addColumn<bool>("hidden");
+        QTest::newRow("new names") << QByteArray(R"("active_descendant":7,"selection":{"anchor":1,"focus":2})") << false;
+        QTest::newRow("old names") << QByteArray(R"("active":7,"sel":{"anchor":1,"focus":2})") << false;
+        QTest::newRow("the new name wins") << QByteArray(R"("active_descendant":7,"active":8,"selection":{"anchor":1,"focus":2},"sel":{"anchor":0,"focus":0})") << false;
+        QTest::newRow("secret") << QByteArray(R"("secret":true)") << true;
+        QTest::newRow("secret with a mistake") << QByteArray(R"("secret":"no")") << true;
+        QTest::newRow("secret but not protected") << QByteArray(R"("secret":true,"protected":false)") << true;
+        QTest::newRow("protected but not secret") << QByteArray(R"("secret":false,"protected":true)") << true;
+    }
+
+    void names()
+    {
+        QFETCH(QByteArray, fields);
+        QFETCH(bool, hidden);
+        const auto r = apply_update(nullptr,
+                                    R"({"full":true,"seq":1,"root":1,"focus":1,"name":"t","nodes":[{"id":1,"role":"combobox","value":"ab",)"
+                                        + fields.toStdString() + "}]}");
+        QVERIFY(r.tree);
+        const auto &node = *r.tree->nodes.at(1);
+        QCOMPARE(node.is_protected, hidden);
+        QCOMPARE(node.value.has_value(), !hidden);
+        if (!hidden) {
+            QVERIFY(node.active && node.sel);
+            QCOMPARE(*node.active, 7u);
+            QCOMPARE(node.sel->anchor, 1u);
+            QCOMPARE(node.sel->focus, 2u);
         }
     }
 
