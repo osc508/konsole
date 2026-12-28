@@ -1261,13 +1261,18 @@ void SemanticTreeView::refresh()
         auto *const object = _nodes.value(_active);
         const auto said = std::pair(_active, textIn(_active));
         // Nothing says what's selected in a list that has just appeared, such
-        // as the first result when a search opens. Nor does anything when the
-        // selected item stays the same but says something else (§11.2).
+        // as the first result when a search opens.
         const bool appeared = _focus != oldFocus && !isNews(object);
         const bool sentSelection = isNews(object) && std::ranges::find(selected, object) != selected.end();
-        const bool renamed = !sentSelection && _activeSaid && _activeSaid->first == _active && _activeSaid->second != said.second;
-        if ((appeared || renamed) && !said.second.isEmpty()) {
+        const bool renamed = _activeSaid && _activeSaid->first == _active && _activeSaid->second != said.second;
+        if (appeared && !said.second.isEmpty()) {
             announce(said.second, false);
+        } else if (renamed && !sentSelection) {
+            // The selected item stays the same but says something else (§11.2).
+            // Orca reads the new name itself if it's at the item, but not after
+            // typing in the field. This takes it there. An announcement would
+            // be heard twice when it's there already.
+            send(object, QAccessible::SelectionAdd);
         }
         _activeSaid = said;
     } else {
