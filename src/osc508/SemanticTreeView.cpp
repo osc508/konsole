@@ -1257,13 +1257,21 @@ void SemanticTreeView::refresh()
             announce(said.second, false);
         }
         _activeSaid = said;
+    } else if (_active != 0 && _active != _focus) {
+        auto *const object = _nodes.value(_active);
+        const auto said = std::pair(_active, textIn(_active));
+        // Nothing says what's selected in a list that has just appeared, such
+        // as the first result when a search opens. Nor does anything when the
+        // selected item stays the same but says something else (§11.2).
+        const bool appeared = _focus != oldFocus && !isNews(object);
+        const bool sentSelection = isNews(object) && std::ranges::find(selected, object) != selected.end();
+        const bool renamed = !sentSelection && _activeSaid && _activeSaid->first == _active && _activeSaid->second != said.second;
+        if ((appeared || renamed) && !said.second.isEmpty()) {
+            announce(said.second, false);
+        }
+        _activeSaid = said;
     } else {
         _activeSaid.reset();
-        // Nothing says what's selected in a list that has just appeared, such
-        // as the first result when a search opens.
-        if (_active != 0 && _active != _focus && _focus != oldFocus && !isNews(_nodes.value(_active))) {
-            announce(textIn(_active), false);
-        }
     }
 
     // Ticking an item often changes a count too. Orca says the count first,
