@@ -103,12 +103,15 @@ public:
     {
         reset();
         setCodec(Utf8Codec);
+        semanticTree()->setKeySource([] {
+            return std::optional{Key{{12345, 54321, 33333}}};
+        });
     }
 };
 
 QByteArray osc(const char *params, const json &payload)
 {
-    return QByteArray("\033]508;") + params + ';' + QByteArray::fromStdString(payload.dump()).toBase64() + "\033\\";
+    return QByteArray("\033]508;") + params + ":k=12345.54321.33333;" + QByteArray::fromStdString(payload.dump()).toBase64() + "\033\\";
 }
 }
 
@@ -207,6 +210,26 @@ private Q_SLOTS:
         QCOMPARE(announced, c["expect"]["announced"]);
     }
 
+    void keys()
+    {
+        const auto one = Key::random();
+        const auto other = Key::random();
+        QVERIFY(one && other && one->parts != other->parts);
+        QVERIFY(std::find(one->parts.begin(), one->parts.end(), 0) == one->parts.end());
+
+        // Each session has a new one, also if the mode was already set.
+        Osc508::Session session;
+        session.enable(false, 0);
+        const auto first = session.take_replies();
+        session.enable(false, 0);
+        QVERIFY(first != session.take_replies());
+        session.set_key_source([] {
+            return std::optional<Key>();
+        });
+        session.enable(false, 0);
+        QVERIFY(!session.enabled());
+    }
+
     void replies()
     {
         TestEmulation emulation;
@@ -231,7 +254,7 @@ private Q_SLOTS:
         QCOMPARE(feed("\033[?2508$p\033[c"), "\033[?2508;2$y\033[?62;1;4c");
         feed("\033[?2509h");
         QCOMPARE(feed("\033[?2509$p"), "\033[?2509;2$y");
-        QCOMPARE(feed("\033[?2508h"), "\033[?508;1;1;4;1024;10000;7y");
+        QCOMPARE(feed("\033[?2508h"), "\033[?508;1;1;4;1024;10000;7;12345;54321;33333y");
         sent.clear();
         tree->setWanted(true);
         QCOMPARE(sent, "\033[?508;2y");
@@ -242,6 +265,10 @@ private Q_SLOTS:
             {{"id", 2}, {"role", "textbox"}, {"value", ""}, {"actions", {"set_value", "set_selection"}}},
             {{"id", 70000}, {"role", "button"}, {"actions", {"click"}}, {"custom_actions", {{{"id", 3}, {"label", "Stage"}}}}},
         }}};
+        // Text that is only printed doesn't have the session's key (§6.2).
+        QCOMPARE(feed(osc("t=update:f=1", update).replace(":k=12345", ":k=12346")), "");
+        QCOMPARE(feed(osc("t=update:f=1", update).replace(":k=12345.54321.33333", "")), "");
+        QVERIFY(!tree->tree());
         feed(osc("t=update:f=1", update));
         QVERIFY(tree->tree());
         QVERIFY(!tree->act(70000, "click"));

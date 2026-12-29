@@ -32,6 +32,8 @@ public:
 
     /** What tells the time, in milliseconds. Tests replace it. */
     void setClock(std::function<quint64()> clock);
+    /** Where each session's key comes from. Tests need known ones. */
+    void setKeySource(std::function<std::optional<Osc508::Key>()> source);
     /** What finds the terminal's foreground process group. */
     void setForeground(std::function<int()> foreground);
 

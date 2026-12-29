@@ -31,6 +31,11 @@ void SemanticTree::setClock(std::function<quint64()> clock)
     _clock = std::move(clock);
 }
 
+void SemanticTree::setKeySource(std::function<std::optional<Osc508::Key>()> source)
+{
+    _session.set_key_source(std::move(source));
+}
+
 void SemanticTree::setForeground(std::function<int()> foreground)
 {
     _foreground = std::move(foreground);

@@ -14,6 +14,7 @@
 #include <utility>
 
 #include <QByteArray>
+#include <QRandomGenerator>
 
 #include <nlohmann/json.hpp>
 
@@ -429,16 +430,36 @@ apply_update(Tree const* old,
     }
 }
 
+std::optional<Key>
+Key::random()
+{
+    auto key = Key{};
+    for (auto& part : key.parts)
+        /* An empty parameter counts as 0 (§5), so no part is 0. */
+        part = uint16_t(QRandomGenerator::system()->bounded(1, 65536));
+    return key;
+}
+
+std::string
+Key::str(char separator) const
+{
+    return std::to_string(parts[0]) + separator + std::to_string(parts[1]) + separator + std::to_string(parts[2]);
+}
+
 void
 Session::enable(bool alternate_screen,
         uint64_t now)
 {
     end();
+    auto const key = m_new_key();
+    if (!key)
+        return;
     m_enabled = true;
+    m_key = key->str('.');
     m_started_on_alternate = alternate_screen;
     /* Version 1, the limits in KiB, and 7 for actions of both kinds and
-     * bounds (§5.1). */
-    m_replies += "\033[?508;1;1;4;1024;10000;7y";
+     * bounds, and the key (§5.1). */
+    m_replies += "\033[?508;1;1;4;1024;10000;7;" + key->str(';') + "y";
     if (m_wanted)
         demand(k_demand_retry, now, false);
 }
@@ -449,6 +470,7 @@ void
 Session::end() noexcept
 {
     m_enabled = false;
+    m_key.clear();
     m_numeric_actions = false;
     m_text_actions = false;
     m_foreground.reset();
@@ -534,6 +556,7 @@ Session::parse_params(std::string_view str)
         case 'n': params.index = digits(value, UINT32_MAX); break;
         case 'm': params.more = value == "1"; break;
         case 'f': params.full = value == "1"; break;
+        case 'k': params.key = value; break;
         default: break;
         }
     }
@@ -567,7 +590,6 @@ Session::sequence(std::string_view str,
           size_t length,
           uint64_t now)
 {
-    /* Stray output, such as a file with a tree in it, can't start one. */
     if (!m_enabled)
         return;
 
@@ -575,6 +597,12 @@ Session::sequence(std::string_view str,
     auto const payload = semicolon == str.npos ? ""sv : str.substr(semicolon + 1);
     auto const params = parse_params(str.substr(0, semicolon));
     if (!params)
+        return;
+
+    /* Without the key it's text that was only printed, such as a file or a
+     * log with a sequence in it. It's as if it wasn't there, so it doesn't
+     * interrupt a message in chunks either (§6.2). */
+    if (params->key != m_key)
         return;
 
     /* Anything that doesn't continue an unfinished message discards it,
