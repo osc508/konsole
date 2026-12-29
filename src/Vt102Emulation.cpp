@@ -90,7 +90,7 @@ Vt102Emulation::Vt102Emulation()
     , _semanticTree(new SemanticTree(this))
     , player(nullptr)
 {
-    connect(_semanticTree, &SemanticTree::reply, this, &Vt102Emulation::sendString);
+    connect(_semanticTree, &SemanticTree::reply, this, &Emulation::sendToProgram);
 
     _sessionAttributesUpdateTimer->setSingleShot(true);
     QObject::connect(_sessionAttributesUpdateTimer, &QTimer::timeout, this, &Konsole::Vt102Emulation::updateSessionAttributes);

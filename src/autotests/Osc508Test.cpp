@@ -212,7 +212,13 @@ private Q_SLOTS:
         TestEmulation emulation;
         auto *const tree = emulation.semanticTree();
         QByteArray sent;
+        // What "Copy Input To" copies to other sessions
+        QByteArray copied;
         connect(&emulation, &Emulation::sendData, this, [&](const QByteArray &data) {
+            sent += data;
+            copied += data;
+        });
+        connect(&emulation, &Emulation::sendToProgram, this, [&](const QByteArray &data) {
             sent += data;
         });
         const auto feed = [&](const QByteArray &data) {
@@ -250,6 +256,10 @@ private Q_SLOTS:
         sent.clear();
         QVERIFY(tree->setValue(2, QStringLiteral("cargo\033 t")));
         QCOMPARE(sent, "\033]508;t=action:node=2:do=set_value;" + QByteArray("{\"value\":\"cargo t\"}").toBase64() + "\033\\");
+
+        // Nothing about the tree is for other sessions, where the same id can
+        // be another button (§12.8).
+        QCOMPARE(copied, "\033[?62;1;4c");
 
         // A soft reset ends the session without a word (§6.5).
         QCOMPARE(feed("\033[!p"), "");

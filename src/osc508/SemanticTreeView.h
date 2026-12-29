@@ -69,6 +69,7 @@ private:
     QList<quint32> childrenOf(quint32 id) const;
     QString nameOf(const Osc508::Node &node) const;
     QString textIn(quint32 id) const;
+    QString textOfAll(const std::vector<uint32_t> &ids) const;
     bool isSelected(quint32 id) const;
     QRect rectOf(quint32 id) const;
 

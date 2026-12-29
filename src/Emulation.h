@@ -272,6 +272,16 @@ Q_SIGNALS:
     void sendData(const QByteArray &data);
 
     /**
+     * Emitted when there's something to send to the standard input of this
+     * terminal only. Unlike what sendData() has, it isn't input that "Copy
+     * Input To" copies to other sessions, because it only means something to
+     * the program that's running in this one.
+     *
+     * @param data The buffer of data ready to be sent
+     */
+    void sendToProgram(const QByteArray &data);
+
+    /**
      * Requests that the pty used by the terminal process
      * be set to UTF 8 mode.
      *

@@ -30,6 +30,28 @@ QString string(const std::optional<std::string> &text)
     return text ? QString::fromStdString(*text) : QString();
 }
 
+// How much text a name or description made from other nodes can have, and how
+// many nodes it can be made from
+constexpr int MaxRelatedText = 4096;
+constexpr int MaxRelatedNodes = 1000;
+
+// Adds a part to such a text, as far as it fits, unless the part is empty
+bool append(QString &text, QString part, const QString &separator)
+{
+    const auto left = MaxRelatedText - text.size();
+    if (part.isEmpty() || left <= 0) {
+        return false;
+    }
+    if (part.size() > left) {
+        part.truncate(part.at(left - 1).isHighSurrogate() ? left - 1 : left);
+    }
+    if (!text.isEmpty()) {
+        text += separator;
+    }
+    text += part;
+    return true;
+}
+
 // The protocol counts code points, and Qt counts UTF-16 units.
 int toUnits(const QString &text, quint32 codePoints)
 {
@@ -372,14 +394,7 @@ public:
             return _view->nameOf(*n);
         case QAccessible::Description:
             if (n->description || !n->described_by.empty()) {
-                QStringList parts{string(n->description)};
-                if (!n->description) {
-                    for (const auto id : n->described_by) {
-                        parts << _view->textIn(id);
-                    }
-                }
-                parts.removeAll(QString());
-                return parts.join(u' ');
+                return n->description ? string(n->description) : _view->textOfAll(n->described_by);
             }
             // AT-SPI has nowhere else for a value that's neither a number
             // nor text one can move through.
@@ -905,15 +920,14 @@ QString SemanticTreeView::nameOf(const Node &node) const
     if (node.label) {
         return string(node.label);
     }
-    QStringList names;
+    QString names;
     for (const auto id : node.labelled_by) {
         if (const Node *const other = _tree->get(id)) {
-            names << string(other->label ? other->label : other->value);
+            append(names, string(other->label ? other->label : other->value), u" "_s);
         }
     }
-    names.removeAll(QString());
     if (!names.isEmpty()) {
-        return names.join(u' ');
+        return names;
     }
     return hasText(node) || node.num ? QString() : string(node.value);
 }
@@ -930,6 +944,34 @@ QString SemanticTreeView::textIn(quint32 id) const
     }
     parts.removeAll(QString());
     return parts.join(u", "_s);
+}
+
+// What the nodes that describe another one say, with everything in them. Every
+// node of a tree can be described by one that holds the whole tree, so this
+// stops at a limit instead of reading all of it for each.
+QString SemanticTreeView::textOfAll(const std::vector<uint32_t> &ids) const
+{
+    QString all;
+    int left = MaxRelatedNodes;
+    for (const auto id : ids) {
+        auto separator = u" "_s;
+        std::vector<uint32_t> todo{id};
+        while (!todo.empty() && left > 0 && all.size() < MaxRelatedText) {
+            const Node *const n = node(todo.back());
+            todo.pop_back();
+            --left;
+            if (!n) {
+                continue;
+            }
+            for (const auto &part : {string(n->label), string(n->value)}) {
+                if (append(all, part, separator)) {
+                    separator = u", "_s;
+                }
+            }
+            todo.insert(todo.end(), n->children.rbegin(), n->children.rend());
+        }
+    }
+    return all;
 }
 
 // The current item of a list counts as selected. Qt doesn't pass on active
