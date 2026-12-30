@@ -891,7 +891,7 @@ public:
     {
         QList<QAccessible::Attribute> keys{QAccessible::Attribute::Custom};
         const Node *const n = node();
-        if (n && n->level) {
+        if (n && (n->level || _view->_levels.contains(_id))) {
             keys << QAccessible::Attribute::Level;
         }
         if (n && n->lang) {
@@ -908,6 +908,9 @@ public:
         }
         if (key == QAccessible::Attribute::Level && n->level) {
             return int(std::min(*n->level, quint32(INT_MAX)));
+        }
+        if (key == QAccessible::Attribute::Level && _view->_levels.contains(_id)) {
+            return _view->_levels.value(_id);
         }
         if (key == QAccessible::Attribute::Locale && n->lang) {
             return QLocale(string(n->lang));
@@ -1113,9 +1116,17 @@ QList<quint32> SemanticTreeView::childrenOf(quint32 id) const
 {
     QList<quint32> children;
     if (const Node *const n = node(id)) {
-        for (const auto child : n->children) {
-            if (_nodes.contains(child)) {
+        // Items inside other items of a tree come after them, see refresh().
+        std::vector<uint32_t> todo(n->children.rbegin(), n->children.rend());
+        while (!todo.empty()) {
+            const auto child = todo.back();
+            todo.pop_back();
+            if (_nodes.contains(child) && _parents.value(child) == id) {
                 children << child;
+            }
+            const Node *const inner = node(child);
+            if (inner && inner->role == "treeitem" && n->role != "treeitem") {
+                todo.insert(todo.end(), inner->children.rbegin(), inner->children.rend());
             }
         }
     }
@@ -1271,6 +1282,7 @@ void SemanticTreeView::refresh()
         }
         _nodes.clear();
         _parents.clear();
+        _levels.clear();
         _shown.clear();
         _focus = 0;
         _active = 0;
@@ -1320,6 +1332,28 @@ void SemanticTreeView::refresh()
                 parents[child] = id;
             }
         }
+    }
+
+    // Items inside other items of a tree become children of the tree itself, as
+    // in Qt's own trees. In AT-SPI they're table cells, and of a cell with
+    // children Orca says what those are called and not its own name. The level
+    // says how deep they are.
+    const auto inside = parents;
+    QHash<quint32, int> levels;
+    bool nested = false;
+    for (const auto id : order) {
+        if (tree->get(id)->role != "treeitem") {
+            continue;
+        }
+        const auto outer = inside.value(id);
+        levels[id] = levels.value(outer) + 1;
+        if (levels.contains(outer)) {
+            parents[id] = parents.value(outer);
+            nested = true;
+        }
+    }
+    if (!nested) {
+        levels.clear();
     }
 
     // Take away nodes that went, or whose parent or role changed, while the
@@ -1378,6 +1412,7 @@ void SemanticTreeView::refresh()
     _tree = tree;
     _shown = shown;
     _parents = parents;
+    _levels = levels;
     const auto oldFocus = std::exchange(_focus, 0);
     _active = 0;
     if (shown.empty()) {
@@ -1402,7 +1437,7 @@ void SemanticTreeView::refresh()
     auto focus = tree->focus;
     const bool usable = shown.contains(focus);
     while (focus != 0 && !shown.contains(focus)) {
-        focus = parents.value(focus);
+        focus = inside.value(focus);
     }
     focus = focus != 0 ? focus : tree->root;
     const Node &focused = *tree->get(focus);

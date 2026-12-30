@@ -84,6 +84,8 @@ private:
     std::shared_ptr<const Osc508::Tree> _tree;
     std::set<quint32> _shown;
     QHash<quint32, quint32> _parents;
+    // How deep the items of a tree are, if some are inside others
+    QHash<quint32, int> _levels;
     QHash<quint32, SemanticNode *> _nodes;
     quint32 _focus = 0;
     // The node that had the focus and went, for a moment

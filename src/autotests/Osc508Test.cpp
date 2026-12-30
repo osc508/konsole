@@ -271,6 +271,49 @@ private Q_SLOTS:
         QCOMPARE(grid->child(1)->text(QAccessible::Name), QString());
     }
 
+    void nestedItems()
+    {
+        TestEmulation emulation;
+        TerminalDisplay display(nullptr);
+        display.setSemanticTree(emulation.semanticTree());
+        const QByteArray bytes = "\033[?2508h" + osc("t=update:f=1", json::parse(R"({"full":true,"seq":1,"root":1,"focus":3,"name":"test","nodes":[
+            {"id":1,"role":"group","children":[2,10]},
+            {"id":2,"role":"tree","label":"Files","children":[3,8]},
+            {"id":3,"role":"treeitem","label":"src","expanded":true,"children":[4,7]},
+            {"id":4,"role":"treeitem","label":"components","expanded":true,"children":[5,6]},
+            {"id":5,"role":"treeitem","label":"button.tsx"},{"id":6,"role":"button","label":"More"},
+            {"id":7,"role":"treeitem","label":"app.ts"},{"id":8,"role":"treeitem","label":"tests","level":5},
+            {"id":10,"role":"menubar","children":[11]},{"id":11,"role":"menuitem","label":"File","children":[12]},
+            {"id":12,"role":"menu","children":[13]},{"id":13,"role":"menuitem","label":"Open"}]})"));
+        emulation.receiveData(bytes.constData(), int(bytes.size()));
+        QCoreApplication::processEvents();
+
+        // The items of a tree are all its own, in the order that they're read.
+        QAccessibleInterface *const root = QAccessible::queryAccessibleInterface(&display)->child(0);
+        QVERIFY(root);
+        QAccessibleInterface *const files = root->child(0);
+        QCOMPARE(files->childCount(), 5);
+        const QStringList names{QStringLiteral("src"), QStringLiteral("components"), QStringLiteral("button.tsx"), QStringLiteral("app.ts"), QStringLiteral("tests")};
+        const QList<int> levels{1, 2, 3, 2, 5};
+        for (int i = 0; i < 5; ++i) {
+            QAccessibleInterface *const item = files->child(i);
+            QCOMPARE(item->text(QAccessible::Name), names.at(i));
+            QCOMPARE(item->parent(), files);
+            QCOMPARE(files->indexOfChild(item), i);
+            // What isn't an item stays inside.
+            QCOMPARE(item->childCount(), i == 1 ? 1 : 0);
+#if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
+            QCOMPARE(item->attributesInterface()->attributeValue(QAccessible::Attribute::Level).toInt(), levels.at(i));
+#endif
+        }
+        QCOMPARE(files->child(1)->child(0)->text(QAccessible::Name), QStringLiteral("More"));
+
+        // Menus keep theirs.
+        QAccessibleInterface *const file = root->child(1)->child(0);
+        QCOMPARE(file->childCount(), 1);
+        QCOMPARE(file->child(0)->child(0)->text(QAccessible::Name), QStringLiteral("Open"));
+    }
+
     void unusualTables()
     {
         // Two header rows and a hidden header, far above the rows that are
