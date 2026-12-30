@@ -199,6 +199,8 @@ class Konsole::SemanticNode : public QAccessibleInterface,
                               public QAccessibleEditableTextInterface,
                               public QAccessibleValueInterface,
                               public QAccessibleActionInterface,
+                              public QAccessibleTableInterface,
+                              public QAccessibleTableCellInterface,
 #if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
                               public QAccessibleAttributesInterface,
 #endif
@@ -471,6 +473,11 @@ public:
             return !actionNames().isEmpty() ? static_cast<QAccessibleActionInterface *>(this) : nullptr;
         case QAccessible::SelectionInterface:
             return holdsItems(*n) ? static_cast<QAccessibleSelectionInterface *>(this) : nullptr;
+        // Screen readers get the headers of a cell from these.
+        case QAccessible::TableInterface:
+            return Osc508::Table::is_table(n->role) ? static_cast<QAccessibleTableInterface *>(this) : nullptr;
+        case QAccessible::TableCellInterface:
+            return Osc508::Table::is_cell(n->role) && ownTable().find(_id) ? static_cast<QAccessibleTableCellInterface *>(this) : nullptr;
 #if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
         case QAccessible::AttributesInterface:
             return static_cast<QAccessibleAttributesInterface *>(this);
@@ -699,6 +706,182 @@ public:
         return false;
     }
 
+    // QAccessibleTableInterface. Programs decide what's selected here too.
+
+    QAccessibleInterface *caption() const override
+    {
+        return nullptr;
+    }
+
+    QAccessibleInterface *summary() const override
+    {
+        return nullptr;
+    }
+
+    // Null for a cell that the program hasn't sent, as in a long table that
+    // has scrolled
+    QAccessibleInterface *cellAt(int row, int column) const override
+    {
+        const auto table = ownTable();
+        const auto *const cell = row >= 0 && column >= 0 ? table.at(quint32(row), quint32(column)) : nullptr;
+        return cell ? _view->interfaceFor(cell->id) : nullptr;
+    }
+
+    int selectedCellCount() const override
+    {
+        return int(selectedCells().size());
+    }
+
+    QList<QAccessibleInterface *> selectedCells() const override
+    {
+        std::vector<uint32_t> ids;
+        for (const auto &cell : ownTable().cells) {
+            if (_view->isSelected(cell.id)) {
+                ids.push_back(cell.id);
+            }
+        }
+        return interfaces(ids);
+    }
+
+    QString columnDescription(int column) const override
+    {
+        QStringList names;
+        for (const auto &cell : ownTable().cells) {
+            if (cell.column_header && column >= 0 && cell.col == quint32(column)) {
+                names << _view->nameOf(*_view->node(cell.id));
+            }
+        }
+        return names.join(u", "_s);
+    }
+
+    QString rowDescription(int row) const override
+    {
+        QStringList names;
+        for (const auto &cell : ownTable().cells) {
+            if (cell.row_header && row >= 0 && cell.row == quint32(row)) {
+                names << _view->nameOf(*_view->node(cell.id));
+            }
+        }
+        return names.join(u", "_s);
+    }
+
+    int selectedColumnCount() const override
+    {
+        return 0;
+    }
+
+    int selectedRowCount() const override
+    {
+        return int(selectedRows().size());
+    }
+
+    int columnCount() const override
+    {
+        return toIndex(ownTable().cols);
+    }
+
+    int rowCount() const override
+    {
+        return toIndex(ownTable().rows);
+    }
+
+    QList<int> selectedColumns() const override
+    {
+        return {};
+    }
+
+    QList<int> selectedRows() const override
+    {
+        QList<int> rows;
+        for (const auto &cell : ownTable().cells) {
+            if (_view->isSelected(_view->_parents.value(cell.id)) && !rows.contains(toIndex(cell.row))) {
+                rows << toIndex(cell.row);
+            }
+        }
+        return rows;
+    }
+
+    bool isColumnSelected(int) const override
+    {
+        return false;
+    }
+
+    bool isRowSelected(int row) const override
+    {
+        return selectedRows().contains(row);
+    }
+
+    bool selectRow(int) override
+    {
+        return false;
+    }
+
+    bool selectColumn(int) override
+    {
+        return false;
+    }
+
+    bool unselectRow(int) override
+    {
+        return false;
+    }
+
+    bool unselectColumn(int) override
+    {
+        return false;
+    }
+
+    void modelChange(QAccessibleTableModelChangeEvent *) override
+    {
+    }
+
+    // QAccessibleTableCellInterface
+
+    bool isSelected() const override
+    {
+        return _view && _view->isSelected(_id);
+    }
+
+    QList<QAccessibleInterface *> columnHeaderCells() const override
+    {
+        return interfaces(ownTable().column_headers(_id));
+    }
+
+    QList<QAccessibleInterface *> rowHeaderCells() const override
+    {
+        return interfaces(ownTable().row_headers(_id));
+    }
+
+    int columnIndex() const override
+    {
+        const auto table = ownTable();
+        const auto *const cell = table.find(_id);
+        return cell ? toIndex(cell->col) : -1;
+    }
+
+    int rowIndex() const override
+    {
+        const auto table = ownTable();
+        const auto *const cell = table.find(_id);
+        return cell ? toIndex(cell->row) : -1;
+    }
+
+    // The protocol has no cells that span several.
+    int columnExtent() const override
+    {
+        return 1;
+    }
+
+    int rowExtent() const override
+    {
+        return 1;
+    }
+
+    QAccessibleInterface *table() const override
+    {
+        return node() ? _view->interfaceFor(_view->tableOf(_id).first) : nullptr;
+    }
+
 #if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
     // QAccessibleAttributesInterface
 
@@ -758,6 +941,28 @@ private:
     QList<quint32> childIds() const
     {
         return _view && !_left ? _view->childrenOf(_id) : QList<quint32>();
+    }
+
+    // The table that it is, or is a cell of
+    Osc508::Table ownTable() const
+    {
+        return node() ? _view->tableOf(_id).second : Osc508::Table();
+    }
+
+    QList<QAccessibleInterface *> interfaces(const std::vector<uint32_t> &ids) const
+    {
+        QList<QAccessibleInterface *> result;
+        for (const auto id : ids) {
+            if (auto *const other = _view->interfaceFor(id)) {
+                result << other;
+            }
+        }
+        return result;
+    }
+
+    static int toIndex(quint32 value)
+    {
+        return int(std::min(value, quint32(INT_MAX)));
     }
 
     bool accepts(std::string_view action) const
@@ -985,6 +1190,20 @@ bool SemanticTreeView::isSelected(quint32 id) const
     }
     const Node *const parent = node(_parents.value(id));
     return n->selected.value_or(false) || (id == _active && parent && holdsItems(*parent) && !parent->multiselectable);
+}
+
+std::pair<quint32, Osc508::Table> SemanticTreeView::tableOf(quint32 id) const
+{
+    const Node *const n = node(id);
+    if (!n) {
+        return {};
+    }
+    if (!Osc508::Table::is_table(n->role)) {
+        id = Osc508::Table::around(*_tree, id, [this](uint32_t child) {
+            return _parents.value(child);
+        });
+    }
+    return {id, Osc508::Table(*_tree, id)};
 }
 
 // Where a node is on the screen: at its bounds, or else where its children

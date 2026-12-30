@@ -20,6 +20,7 @@
 #include <set>
 
 #include "Osc508.h"
+#include "Table.h"
 
 namespace Konsole
 {
@@ -71,6 +72,8 @@ private:
     QString textIn(quint32 id) const;
     QString textOfAll(const std::vector<uint32_t> &ids) const;
     bool isSelected(quint32 id) const;
+    // The table that a node is, or is a cell of, and that table's id
+    std::pair<quint32, Osc508::Table> tableOf(quint32 id) const;
     QRect rectOf(quint32 id) const;
 
     QPointer<SemanticTree> _source;

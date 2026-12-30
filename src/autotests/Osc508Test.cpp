@@ -7,6 +7,7 @@
 // Runs the shared examples of https://github.com/osc508/spec (tests/), which
 // are copied to data/osc508, and checks what the program is told.
 
+#include <QAccessible>
 #include <QTest>
 
 #include <fstream>
@@ -15,6 +16,8 @@
 
 #include "../Vt102Emulation.h"
 #include "../osc508/SemanticTree.h"
+#include "../osc508/Table.h"
+#include "../terminalDisplay/TerminalDisplay.h"
 
 using json = nlohmann::json;
 using namespace Konsole;
@@ -120,6 +123,16 @@ class Osc508Test : public QObject
     Q_OBJECT
 
 private Q_SLOTS:
+    void initTestCase()
+    {
+        QAccessible::setActive(true);
+    }
+
+    void cleanupTestCase()
+    {
+        QAccessible::setActive(false);
+    }
+
     void updates_data()
     {
         QTest::addColumn<QByteArray>("example");
@@ -175,6 +188,121 @@ private Q_SLOTS:
             QCOMPARE(node.sel->anchor, 1u);
             QCOMPARE(node.sel->focus, 2u);
         }
+    }
+
+    // What assistive technologies get for a table: the same with and without
+    // the program saying where each cell is
+    void tables_data()
+    {
+        QTest::addColumn<bool>("placed");
+        QTest::newRow("with places") << true;
+        QTest::newRow("without places") << false;
+    }
+
+    void tables()
+    {
+        QFETCH(bool, placed);
+        const auto cell = [&](int id, const char *role, const char *label, int row, int col) {
+            json j{{"id", id}, {"role", role}, {"label", label}};
+            if (placed) {
+                j["row"] = row;
+                j["col"] = col;
+            }
+            return j;
+        };
+        const json update{{"full", true}, {"seq", 1}, {"root", 1}, {"focus", 22}, {"name", "test"}, {"nodes", {
+            {{"id", 1}, {"role", "grid"}, {"label", "People"}, {"rows", 9}, {"children", {10, 20, 30}}},
+            {{"id", 10}, {"role", "row"}, {"children", {11, 12}}},
+            cell(11, "columnheader", "Name", 0, 0), cell(12, "columnheader", "City", 0, 1),
+            {{"id", 20}, {"role", "row"}, {"children", {21, 22}}},
+            cell(21, "rowheader", "Ada Berg", 1, 0), cell(22, "gridcell", "Oslo", 1, 1),
+            {{"id", 30}, {"role", "row"}, {"label", "Bo Dahl, Lund"}, {"selected", true}, {"children", {31, 32}}},
+            cell(31, "rowheader", "Bo Dahl", 2, 0), cell(32, "gridcell", "Lund", 2, 1),
+        }}};
+        TestEmulation emulation;
+        TerminalDisplay display(nullptr);
+        display.setSemanticTree(emulation.semanticTree());
+        const QByteArray bytes = "\033[?2508h" + osc("t=update:f=1", update);
+        emulation.receiveData(bytes.constData(), int(bytes.size()));
+        QCoreApplication::processEvents();
+
+        const auto names = [](const QList<QAccessibleInterface *> &cells) {
+            QStringList list;
+            for (const auto *const c : cells) {
+                list << c->text(QAccessible::Name);
+            }
+            return list.join(QLatin1Char('|'));
+        };
+        QAccessibleInterface *const grid = QAccessible::queryAccessibleInterface(&display)->child(0);
+        QVERIFY(grid);
+        QCOMPARE(grid->role(), QAccessible::Table);
+        QAccessibleTableInterface *const table = grid->tableInterface();
+        QVERIFY(table);
+        QVERIFY(!grid->tableCellInterface());
+        QCOMPARE(table->rowCount(), 9);
+        QCOMPARE(table->columnCount(), 2);
+        QCOMPARE(table->columnDescription(1), QStringLiteral("City"));
+        QCOMPARE(table->rowDescription(2), QStringLiteral("Bo Dahl"));
+        QCOMPARE(table->selectedRows(), QList<int>{2});
+        QVERIFY(!table->cellAt(5, 1));
+        QVERIFY(!table->cellAt(-1, 0));
+
+        QAccessibleInterface *const lund = table->cellAt(2, 1);
+        QVERIFY(lund);
+        QCOMPARE(lund->text(QAccessible::Name), QStringLiteral("Lund"));
+        QVERIFY(lund->tableCellInterface());
+        QVERIFY(!lund->tableInterface());
+        QCOMPARE(names(lund->tableCellInterface()->columnHeaderCells()), QStringLiteral("City"));
+        QCOMPARE(names(lund->tableCellInterface()->rowHeaderCells()), QStringLiteral("Bo Dahl"));
+        QCOMPARE(lund->tableCellInterface()->rowIndex(), 2);
+        QCOMPARE(lund->tableCellInterface()->columnIndex(), 1);
+        QCOMPARE(lund->tableCellInterface()->table(), grid);
+
+        // A header isn't its own.
+        auto *const rowHeader = table->cellAt(2, 0)->tableCellInterface();
+        QCOMPARE(names(rowHeader->columnHeaderCells()), QStringLiteral("Name"));
+        QVERIFY(rowHeader->rowHeaderCells().isEmpty());
+        QVERIFY(table->cellAt(0, 1)->tableCellInterface()->columnHeaderCells().isEmpty());
+
+        // Rows are as they were, with and without a name.
+        QVERIFY(!grid->child(2)->tableCellInterface());
+        QCOMPARE(grid->child(2)->role(), QAccessible::Row);
+        QCOMPARE(grid->child(2)->text(QAccessible::Name), QStringLiteral("Bo Dahl, Lund"));
+        QCOMPARE(grid->child(1)->text(QAccessible::Name), QString());
+    }
+
+    void unusualTables()
+    {
+        // Two header rows and a hidden header, far above the rows that are
+        // there, and a table in a cell
+        const auto r = apply_update(nullptr, R"({"full":true,"seq":1,"root":1,"focus":1,"name":"t","nodes":[
+            {"id":1,"role":"table","rows":50001,"children":[2,30]},{"id":2,"role":"rowgroup","children":[10,20]},
+            {"id":10,"role":"row","children":[11,12]},{"id":11,"role":"columnheader"},{"id":12,"role":"columnheader"},
+            {"id":20,"role":"row","children":[21,22]},{"id":21,"role":"columnheader"},{"id":22,"role":"columnheader","hidden":true},
+            {"id":30,"role":"row","row":900,"children":[31,32]},{"id":31,"role":"cell"},{"id":32,"role":"cell","children":[40]},
+            {"id":40,"role":"table","children":[41]},{"id":41,"role":"row","children":[42]},{"id":42,"role":"cell"}]})");
+        QVERIFY(r.tree);
+        using Ids = std::vector<uint32_t>;
+        const Osc508::Table table(*r.tree, 1);
+        QCOMPARE(table.rows, 50001u);
+        QCOMPARE(table.column_headers(31), (Ids{11, 21}));
+        QCOMPARE(table.column_headers(32), Ids{12});
+        QVERIFY(table.row_headers(32).empty());
+        QCOMPARE(table.find(32)->row, 900u);
+        QVERIFY(!table.find(42));
+        const Osc508::Table inner(*r.tree, 40);
+        QVERIFY(inner.find(42) && inner.column_headers().empty());
+        const auto parent = [&](uint32_t id) {
+            for (const auto &[parent, node] : r.tree->nodes) {
+                if (std::find(node->children.begin(), node->children.end(), id) != node->children.end()) {
+                    return parent;
+                }
+            }
+            return 0u;
+        };
+        QCOMPARE(Osc508::Table::around(*r.tree, 42, parent), 40u);
+        QCOMPARE(Osc508::Table::around(*r.tree, 32, parent), 1u);
+        QCOMPARE(Osc508::Table::around(*r.tree, 30, parent), 0u);
     }
 
     void messages_data()
