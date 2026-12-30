@@ -211,7 +211,7 @@ public:
     struct Told {
         QString name, description, text;
         int caret = 0, selectionStart = 0, selectionEnd = 0;
-        bool selected = false, checked = false, disabled = false;
+        bool selected = false, checked = false, disabled = false, expanded = false;
         std::optional<double> num;
     };
 
@@ -267,6 +267,7 @@ public:
         const auto s = state();
         t.checked = s.checked;
         t.disabled = n.disabled;
+        t.expanded = s.expanded;
         t.num = n.num;
         return t;
     }
@@ -447,8 +448,9 @@ public:
         s.selected = _view->isSelected(_id);
         s.selectable = s.selected || n->selected || hasRole(*n, {"option", "tab", "treeitem", "gridcell"});
         s.expandable = n->expanded.has_value();
+        // Never `collapsed`. Clients keep the states and only hear what changes
+        // about `expanded`, so it would stay when something opens.
         s.expanded = n->expanded.value_or(false);
-        s.collapsed = s.expandable && !s.expanded;
         s.checkable = n->checked || n->pressed || hasRole(*n, {"checkbox", "switch", "radio", "menuitemcheckbox", "menuitemradio"});
         s.checked = n->checked == Osc508::Checked::True || n->pressed.value_or(false);
         s.checkStateMixed = n->checked == Osc508::Checked::Mixed;
@@ -1370,6 +1372,7 @@ void SemanticTreeView::refresh()
 
     const Node *const was = node(_focus);
     const auto wasChecked = was ? was->checked : std::nullopt;
+    const auto wasExpanded = was ? was->expanded : std::nullopt;
 
     // Move to the new tree.
     _tree = tree;
@@ -1488,6 +1491,12 @@ void SemanticTreeView::refresh()
             QAccessibleStateChangeEvent event(object, state);
             QAccessible::updateAccessibility(&event);
         }
+        if (now.expanded != old.expanded) {
+            QAccessible::State state;
+            state.expanded = true;
+            QAccessibleStateChangeEvent event(object, state);
+            QAccessible::updateAccessibility(&event);
+        }
     }
 
     // What's selected when a list appears isn't news.
@@ -1540,9 +1549,9 @@ void SemanticTreeView::refresh()
         _activeSaid.reset();
     }
 
-    // Ticking an item often changes a count too. Orca says the count first,
-    // unless it comes a little later.
-    if (_focus == oldFocus && !added.contains(_focus) && tree->get(_focus)->checked != wasChecked) {
+    // Ticking an item often changes a count too, and opening something a
+    // status. Orca says those first, unless they come a little later.
+    if (_focus == oldFocus && !added.contains(_focus) && (tree->get(_focus)->checked != wasChecked || tree->get(_focus)->expanded != wasExpanded)) {
         _quiet.setRemainingTime(150);
     }
 
