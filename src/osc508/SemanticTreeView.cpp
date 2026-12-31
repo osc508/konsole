@@ -574,12 +574,17 @@ public:
 
     void deleteText(int start, int end) override
     {
-        replaceText(start, end, QString());
+        // A password isn't known, so it can only be replaced as a whole.
+        if (const Node *const n = node(); n && !n->is_protected) {
+            replaceText(start, end, QString());
+        }
     }
 
     void insertText(int offset, const QString &text) override
     {
-        replaceText(offset, offset, text);
+        if (const Node *const n = node(); n && !n->is_protected) {
+            replaceText(offset, offset, text);
+        }
     }
 
     void replaceText(int start, int end, const QString &text) override
@@ -623,43 +628,27 @@ public:
     QStringList actionNames() const override
     {
         QStringList names;
-        const Node *const n = node();
-        if (!n || n->disabled || !_view->_source) {
-            return names;
-        }
-        for (const auto &[action, name] : ::actionNames()) {
-            if (accepts(action)) {
-                names << name;
-            }
-        }
-        if (_view->_source->session().numeric_actions()) {
-            for (const auto &action : n->custom_actions) {
-                names << QString::fromStdString(action.second);
-            }
+        for (const Offered &offered : offeredActions()) {
+            names << offered.name;
         }
         return names;
     }
 
     void doAction(const QString &actionName) override
     {
-        const Node *const n = node();
-        if (!n || !_view->_source) {
+        for (const Offered &offered : offeredActions()) {
+            if (offered.name != actionName) {
+                continue;
+            }
+            if (offered.customId != 0) {
+                _view->_source->actCustom(_id, offered.customId);
+                return;
+            }
+            if (offered.action == "focus") {
+                _view->_display->setFocus();
+            }
+            _view->_source->act(_id, offered.action);
             return;
-        }
-        for (const auto &[action, name] : ::actionNames()) {
-            if (name == actionName && accepts(action)) {
-                if (action == "focus") {
-                    _view->_display->setFocus();
-                }
-                _view->_source->act(_id, action);
-                return;
-            }
-        }
-        for (const auto &[id, label] : n->custom_actions) {
-            if (QString::fromStdString(label) == actionName) {
-                _view->_source->actCustom(_id, id);
-                return;
-            }
         }
     }
 
@@ -980,6 +969,45 @@ private:
     {
         const Node *const n = node();
         return n ? (n->*field).value_or(0.0) : 0.0;
+    }
+
+    struct Offered {
+        QString name;
+        std::string_view action; // one of the standard ones, or else
+        quint16 customId = 0; // one of the program's own
+    };
+
+    /* Qt only passes on the name of an action. So a program's own action whose
+     * label is taken, by another one or by a standard action, gets a number. */
+    QList<Offered> offeredActions() const
+    {
+        QList<Offered> actions;
+        const Node *const n = node();
+        if (!n || n->disabled || !_view->_source) {
+            return actions;
+        }
+        for (const auto &[action, name] : ::actionNames()) {
+            if (accepts(action)) {
+                actions << Offered{name, action};
+            }
+        }
+        if (!_view->_source->session().numeric_actions()) {
+            return actions;
+        }
+        for (const auto &[id, label] : n->custom_actions) {
+            const QString wanted = QString::fromStdString(label);
+            QString name = wanted;
+            const auto taken = [&actions, &name] {
+                return std::ranges::any_of(actions, [&name](const Offered &other) {
+                    return other.name == name;
+                });
+            };
+            for (int number = 2; taken(); ++number) {
+                name = wanted + QLatin1Char(' ') + QString::number(number);
+            }
+            actions << Offered{name, {}, id};
+        }
+        return actions;
     }
 
     void setValue(const QString &value)
