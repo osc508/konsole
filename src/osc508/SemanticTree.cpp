@@ -22,6 +22,11 @@ SemanticTree::SemanticTree(QObject *parent)
         _session.poll(_foreground ? std::optional<int>(_foreground()) : std::nullopt, _clock());
         after();
     });
+    _release.setSingleShot(true);
+    connect(&_release, &QTimer::timeout, this, [this] {
+        _session.release_announcements(_clock());
+        after();
+    });
     _hold.setSingleShot(true);
     connect(&_hold, &QTimer::timeout, this, &SemanticTree::textReleased);
 }
@@ -163,6 +168,10 @@ void SemanticTree::after()
         if (_lastTree) {
             releaseText();
         }
+    }
+    if (const auto due = _session.announcement_due(); due && !_release.isActive()) {
+        const auto now = _clock();
+        _release.start(*due > now ? int(*due - now) : 0);
     }
     for (const auto &announcement : _session.take_announcements()) {
         Q_EMIT announced(QString::fromStdString(announcement.text), announcement.assertive);

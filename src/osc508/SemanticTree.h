@@ -90,6 +90,8 @@ private:
     std::function<int()> _foreground;
     QTimer _poll;
     QTimer _hold;
+    // Until the announcements that are held back can be made
+    QTimer _release;
 };
 
 }

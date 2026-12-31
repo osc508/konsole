@@ -175,6 +175,11 @@ public:
     auto take_announcements() { return std::exchange(m_announcements, {}); }
     bool has_announcements() const noexcept { return !m_announcements.empty(); }
 
+    /* When to call the next one, if announcements are held back because the
+     * program made too many at once. */
+    std::optional<uint64_t> announcement_due() const noexcept;
+    void release_announcements(uint64_t now);
+
 private:
     struct Params {
         std::string kind;
@@ -200,6 +205,7 @@ private:
     void arriving(uint64_t now) noexcept;
     void update(std::string_view json, bool full, uint64_t now);
     void announce(std::string_view json, uint64_t now);
+    bool count_announcement(uint64_t now) noexcept;
     void send_text_action(uint32_t id, std::string_view action, std::string const& json);
 
     bool m_enabled{false};
@@ -218,6 +224,9 @@ private:
     std::vector<Announcement> m_announcements{};
     uint64_t m_announce_start{0};
     int m_announce_count{0};
+    /* The latest polite and the latest assertive one over the limit, so that
+     * what a burst ends with is heard */
+    std::array<std::optional<Announcement>, 2> m_held_announcements{};
 };
 
 } // namespace Konsole::Osc508
