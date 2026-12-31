@@ -52,6 +52,12 @@ Node::is_text_field() const noexcept
         (role == "combobox" && (value || sel) && !readonly);
 }
 
+bool
+Node::has_lines() const noexcept
+{
+    return multiline || role == "document" || role == "code" || role == "log";
+}
+
 Live
 Node::liveness() const noexcept
 {
@@ -802,7 +808,7 @@ Session::set_value(uint32_t id, std::string value)
         auto const c = uint8_t(value[i]);
         if (c == 0xc2 && i + 1 < value.size() && uint8_t(value[i + 1]) < 0xa0)
             ++i; /* a C1 control character */
-        else if ((c >= 0x20 && c != 0x7f) || (node->multiline && (c == '\n' || c == '\t')))
+        else if ((c >= 0x20 && c != 0x7f) || (node->has_lines() && (c == '\n' || c == '\t')))
             clean += value[i];
     }
     if (clean.size() > k_max_value)
