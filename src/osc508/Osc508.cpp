@@ -254,7 +254,16 @@ parse_node(json const& v)
     if (auto const checked = flag("checked"))
         node->checked = *checked ? Checked::True : Checked::False;
     else if (field(v, "checked") == "mixed")
-        node->checked = Checked::Mixed;
+        /* These are either on or off. */
+        node->checked = node->role == "radio" || node->role == "menuitemradio" || node->role == "switch" ? Checked::False : Checked::Mixed;
+
+    for (auto const& [name, popup] : {std::pair{"menu", HasPopup::Menu},
+                                      std::pair{"listbox", HasPopup::Listbox},
+                                      std::pair{"tree", HasPopup::Tree},
+                                      std::pair{"grid", HasPopup::Grid},
+                                      std::pair{"dialog", HasPopup::Dialog}})
+        if (field(v, "has_popup") == name)
+            node->has_popup = popup;
 
     auto const number = [&](char const* name) -> std::optional<double> {
         auto const& f = field(v, name);

@@ -451,6 +451,7 @@ public:
         // Never `collapsed`. Clients keep the states and only hear what changes
         // about `expanded`, so it would stay when something opens.
         s.expanded = n->expanded.value_or(false);
+        s.hasPopup = n->has_popup.has_value();
         s.checkable = n->checked || n->pressed || hasRole(*n, {"checkbox", "switch", "radio", "menuitemcheckbox", "menuitemradio"});
         s.checked = n->checked == Osc508::Checked::True || n->pressed.value_or(false);
         s.checkStateMixed = n->checked == Osc508::Checked::Mixed;
@@ -1178,14 +1179,18 @@ QString SemanticTreeView::nameOf(const Node &node) const
     return hasText(node) || node.num ? QString() : string(node.value);
 }
 
-// What a node and everything shown below it says
-QString SemanticTreeView::textIn(quint32 id) const
+// What a node and everything shown below it says, with or without the live
+// regions below it, which say what changes in them themselves
+QString SemanticTreeView::textIn(quint32 id, bool skipLive) const
 {
     QStringList parts;
     if (const Node *const n = node(id)) {
         parts << string(n->label) << string(n->value);
         for (const auto child : n->children) {
-            parts << textIn(child);
+            const Node *const below = skipLive ? node(child) : nullptr;
+            if (!below || below->liveness() == Live::Off) {
+                parts << textIn(child, skipLive);
+            }
         }
     }
     parts.removeAll(QString());
@@ -1618,18 +1623,20 @@ void SemanticTreeView::refresh()
         _quiet.setRemainingTime(150);
     }
 
-    // Live regions. What's there when a program appears isn't news, unless
-    // it's an alert.
+    // Live regions. What's there when a program appears isn't news. When the
+    // focus moves too, Orca has to read that first, but it says what's
+    // assertive before anything else. What's polite waits its turn.
+    const bool moved = oldFocus != 0 && _focus != oldFocus;
     QHash<quint32, QString> live;
     for (const auto id : order) {
         const auto liveness = tree->get(id)->liveness();
         if (liveness == Live::Off) {
             continue;
         }
-        const QString text = textIn(id);
+        const QString text = textIn(id, true);
         live[id] = text;
         const auto old = _live.constFind(id);
-        const bool news = old != _live.cend() ? *old != text : !first || liveness == Live::Assertive;
+        const bool news = old != _live.cend() ? *old != text : !first;
         if (!news || text.isEmpty()) {
             continue;
         }
@@ -1642,7 +1649,7 @@ void SemanticTreeView::refresh()
             _later.start(int(_quiet.remainingTime()) + 1);
             continue;
         }
-        announce(text, liveness == Live::Assertive);
+        announce(text, liveness == Live::Assertive && !moved);
     }
     _live = live;
 }

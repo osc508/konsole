@@ -43,6 +43,8 @@ to_json(Node const& n)
     put("pos", n.pos); put("size", n.size); put("level", n.level);
     put("rows", n.rows); put("cols", n.cols); put("row", n.row); put("col", n.col);
     put("active", n.active); put("active_descendant", n.active); put("bounds", n.bounds);
+    if (n.has_popup)
+        j["has_popup"] = std::array{"menu", "listbox", "tree", "grid", "dialog"}[size_t(*n.has_popup)];
     if (n.checked)
         j["checked"] = *n.checked == Checked::Mixed ? json("mixed") : json(*n.checked == Checked::True);
     if (n.live)
@@ -269,6 +271,41 @@ private Q_SLOTS:
         QCOMPARE(grid->child(2)->role(), QAccessible::Row);
         QCOMPARE(grid->child(2)->text(QAccessible::Name), QStringLiteral("Bo Dahl, Lund"));
         QCOMPARE(grid->child(1)->text(QAccessible::Name), QString());
+    }
+
+    void states()
+    {
+        // What an element opens, and which ones can be partly checked
+        const auto parsed = [](const std::string &fields) {
+            const auto r = apply_update(nullptr, R"({"full":true,"seq":1,"root":1,"focus":1,"name":"t","nodes":[{"id":1,)" + fields + "}]}");
+            return r.tree ? to_json(*r.tree->nodes.at(1)) : json{};
+        };
+        for (const std::string popup : {"menu", "listbox", "tree", "grid", "dialog"}) {
+            QCOMPARE(parsed(R"("role":"button","has_popup":")" + popup + '"').value("has_popup", ""), popup);
+        }
+        for (const std::string wrong : {"true", "false", "null", R"("true")", R"("tooltip")", R"(["menu"])"}) {
+            const auto node = parsed(R"("role":"button","has_popup":)" + wrong);
+            QVERIFY(node.is_object() && !node.contains("has_popup"));
+        }
+        for (const std::string role : {"radio", "menuitemradio", "switch"}) {
+            QCOMPARE(parsed(R"("checked":"mixed","role":")" + role + '"')["checked"], json(false));
+        }
+        for (const std::string role : {"checkbox", "menuitemcheckbox", "option", "treeitem"}) {
+            QCOMPARE(parsed(R"("checked":"mixed","role":")" + role + '"')["checked"], json("mixed"));
+        }
+
+        TestEmulation emulation;
+        TerminalDisplay display(nullptr);
+        display.setSemanticTree(emulation.semanticTree());
+        const QByteArray bytes = "\033[?2508h" + osc("t=update:f=1", json::parse(R"({"full":true,"seq":1,"root":1,"focus":2,"name":"test","nodes":[
+            {"id":1,"role":"group","children":[2,3]},{"id":2,"role":"button","label":"Sort","expanded":false,"has_popup":"menu"},
+            {"id":3,"role":"button","label":"Save"}]})"));
+        emulation.receiveData(bytes.constData(), int(bytes.size()));
+        QCoreApplication::processEvents();
+        QAccessibleInterface *const root = QAccessible::queryAccessibleInterface(&display)->child(0);
+        QVERIFY(root);
+        QVERIFY(root->child(0)->state().hasPopup);
+        QVERIFY(!root->child(1)->state().hasPopup);
     }
 
     void nestedItems()

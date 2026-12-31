@@ -69,7 +69,7 @@ private:
     SemanticNode *interfaceFor(quint32 id) const;
     QList<quint32> childrenOf(quint32 id) const;
     QString nameOf(const Osc508::Node &node) const;
-    QString textIn(quint32 id) const;
+    QString textIn(quint32 id, bool skipLive = false) const;
     QString textOfAll(const std::vector<uint32_t> &ids) const;
     bool isSelected(quint32 id) const;
     // The table that a node is, or is a cell of, and that table's id
