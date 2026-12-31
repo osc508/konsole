@@ -6,7 +6,11 @@
 
 #include "SemanticTreeView.h"
 
+#include <KLocalizedString>
+
+#include <QLibraryInfo>
 #include <QLocale>
+#include <QVersionNumber>
 #include <QWindow>
 
 #include <algorithm>
@@ -1570,6 +1574,15 @@ void SemanticTreeView::refresh()
 
     if (_display->hasFocus() && (_focus != oldFocus || added.contains(_focus))) {
         send(_nodes.value(_focus), QAccessible::Focus);
+    }
+
+    // Before 6.12, Qt doesn't tell screen readers that something opened or
+    // closed, so it's announced instead.
+    if (QLibraryInfo::version() < QVersionNumber(6, 12) && _focus == oldFocus && !added.contains(_focus)) {
+        const auto expanded = tree->get(_focus)->expanded;
+        if (expanded && wasExpanded && expanded != wasExpanded) {
+            announce(*expanded ? i18nc("@info said by a screen reader", "expanded") : i18nc("@info said by a screen reader", "collapsed"), false);
+        }
     }
 
     // A current item that isn't in a list where it can count as selected
