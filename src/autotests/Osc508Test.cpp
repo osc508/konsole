@@ -31,7 +31,7 @@ to_json(Node const& n)
     auto j = json{{"id", n.id}, {"role", n.role}, {"children", n.children},
               {"labelled_by", n.labelled_by}, {"described_by", n.described_by},
               {"controls", n.controls}, {"actions", n.actions},
-              {"busy", n.busy}, {"disabled", n.disabled}, {"hidden", n.hidden},
+              {"busy", n.busy}, {"disabled", n.disabled},
               {"required", n.required}, {"invalid", n.invalid},
               {"protected", n.is_protected}, {"secret", n.is_protected}, {"multiline", n.multiline},
               {"multiselectable", n.multiselectable}, {"readonly", n.readonly}};
@@ -353,12 +353,12 @@ private Q_SLOTS:
 
     void unusualTables()
     {
-        // Two header rows and a hidden header, far above the rows that are
+        // Two header rows, one of them shorter, far above the rows that are
         // there, and a table in a cell
         const auto r = apply_update(nullptr, R"({"full":true,"seq":1,"root":1,"focus":1,"name":"t","nodes":[
             {"id":1,"role":"table","rows":50001,"children":[2,30]},{"id":2,"role":"rowgroup","children":[10,20]},
             {"id":10,"role":"row","children":[11,12]},{"id":11,"role":"columnheader"},{"id":12,"role":"columnheader"},
-            {"id":20,"role":"row","children":[21,22]},{"id":21,"role":"columnheader"},{"id":22,"role":"columnheader","hidden":true},
+            {"id":20,"role":"row","children":[21]},{"id":21,"role":"columnheader"},
             {"id":30,"role":"row","row":900,"children":[31,32]},{"id":31,"role":"cell"},{"id":32,"role":"cell","children":[40]},
             {"id":40,"role":"table","children":[41]},{"id":41,"role":"row","children":[42]},{"id":42,"role":"cell"}]})");
         QVERIFY(r.tree);

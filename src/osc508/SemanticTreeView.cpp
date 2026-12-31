@@ -1340,7 +1340,7 @@ void SemanticTreeView::refresh()
         _ending = false;
     }
 
-    // The nodes that are shown: reachable, and not hidden
+    // The nodes that are shown: all that the root leads to
     std::set<quint32> shown;
     QHash<quint32, quint32> parents;
     std::vector<quint32> order;
@@ -1352,18 +1352,9 @@ void SemanticTreeView::refresh()
             for (const auto child : node.children) {
                 parents[child] = node.id;
             }
-            if (node.hidden) {
-                continue;
-            }
             shown.insert(node.id);
             order.push_back(node.id);
             todo.insert(todo.end(), node.children.rbegin(), node.children.rend());
-        }
-        // Nodes in hidden ones have parents too: the focus may be on one.
-        for (const auto &[id, node] : tree->nodes) {
-            for (const auto child : node->children) {
-                parents[child] = id;
-            }
         }
     }
 
@@ -1465,16 +1456,10 @@ void SemanticTreeView::refresh()
     }
 
     // The focus is the focused node, or the item that a list which keeps the
-    // focus says is current. If it's hidden, it's the nearest node around it
-    // that isn't (§7.10, §11.2).
+    // focus says is current (§7.10, §11.2).
     auto focus = tree->focus;
-    const bool usable = shown.contains(focus);
-    while (focus != 0 && !shown.contains(focus)) {
-        focus = inside.value(focus);
-    }
-    focus = focus != 0 ? focus : tree->root;
     const Node &focused = *tree->get(focus);
-    if (usable && focused.active && shown.contains(*focused.active)) {
+    if (focused.active && shown.contains(*focused.active)) {
         _active = *focused.active;
         if (!focused.is_text_field()) {
             focus = _active;
