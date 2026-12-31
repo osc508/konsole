@@ -98,7 +98,9 @@ QAccessible::Role roleOf(const Node &node)
         {u"menuitem"_s, QAccessible::MenuItem},
         {u"menuitemcheckbox"_s, QAccessible::MenuItem},
         {u"menuitemradio"_s, QAccessible::MenuItem},
-        {u"meter"_s, QAccessible::ProgressBar},
+        // Qt has no role for a meter. A screen reader reads out every change of
+        // a progress bar, wherever the focus is, which nobody wants of a meter.
+        {u"meter"_s, QAccessible::Indicator},
         {u"note"_s, QAccessible::Note},
         {u"option"_s, QAccessible::ListItem},
         {u"paragraph"_s, QAccessible::Paragraph},
@@ -165,9 +167,53 @@ bool isFocusable(const Node &node)
                         "gridcell"}));
 }
 
+// Whether the value is text one can move through
 bool hasText(const Node &node)
 {
-    return node.is_text_field() || node.role == "document";
+    return node.is_text_field() || node.role == "document" || (node.sel && hasRole(node, {"code", "log"}));
+}
+
+std::u32string codePoints(const std::optional<std::string> &text)
+{
+    return string(text).toStdU32String();
+}
+
+// The most letters two texts have in common, in the same order, as Python's
+// difflib counts them
+size_t matching(std::u32string_view a, std::u32string_view b)
+{
+    size_t best = 0, atA = 0, atB = 0;
+    std::vector<size_t> lengths(b.size() + 1);
+    for (size_t i = 0; i < a.size(); ++i) {
+        for (auto j = b.size(); j-- > 0;) {
+            lengths[j + 1] = a[i] == b[j] ? lengths[j] + 1 : 0;
+            if (lengths[j + 1] > best) {
+                best = lengths[j + 1];
+                atA = i + 1 - best;
+                atB = j + 1 - best;
+            }
+        }
+    }
+    if (best == 0) {
+        return 0;
+    }
+    return best + matching(a.substr(0, atA), b.substr(0, atB)) + matching(a.substr(atA + best), b.substr(atB + best));
+}
+
+// Whether Orca would take a new name for the old one and say nothing. It skips
+// names that are 85% the same, such as those of numbered rows.
+bool orcaSkips(const QString &before, const QString &after)
+{
+    const auto a = before.toLower().toStdU32String();
+    const auto b = after.toLower().toStdU32String();
+    if (a.empty() || b.empty()) {
+        return a == b;
+    }
+    if (a.size() > 500 || b.size() > 500) {
+        return true;
+    }
+    // A little under Orca's limit: hearing a name twice beats not at all.
+    return 2. * double(matching(a, b)) / double(a.size() + b.size()) >= .84;
 }
 
 // Actions Qt has a name for, and what assistive technologies can call the rest
@@ -215,7 +261,7 @@ public:
     struct Told {
         QString name, description, text;
         int caret = 0, selectionStart = 0, selectionEnd = 0;
-        bool selected = false, checked = false, disabled = false, expanded = false;
+        bool selected = false, checked = false, mixed = false, disabled = false, expanded = false;
         std::optional<double> num;
     };
 
@@ -270,6 +316,7 @@ public:
         t.selected = _view->isSelected(_id);
         const auto s = state();
         t.checked = s.checked;
+        t.mixed = s.checkStateMixed;
         t.disabled = n.disabled;
         t.expanded = s.expanded;
         t.num = n.num;
@@ -400,12 +447,7 @@ public:
         case QAccessible::Name:
             return _view->nameOf(*n);
         case QAccessible::Description:
-            if (n->description || !n->described_by.empty()) {
-                return n->description ? string(n->description) : _view->textOfAll(n->described_by);
-            }
-            // AT-SPI has nowhere else for a value that's neither a number
-            // nor text one can move through.
-            return n->label && !hasText(*n) && !n->num ? string(n->value) : QString();
+            return _view->descriptionOf(*n);
         case QAccessible::Value:
             return string(n->value);
         default:
@@ -438,7 +480,8 @@ public:
             s.invalid = true;
             return s;
         }
-        s.focusable = isFocusable(*n);
+        // A program can put the focus on anything, such as a list without items.
+        s.focusable = isFocusable(*n) || _view->_focus == _id;
         s.focused = _view->focus() == this;
         s.disabled = n->disabled;
         s.busy = n->busy;
@@ -920,7 +963,7 @@ public:
             }
         };
         count(u"posinset"_s, n->pos);
-        count(u"setsize"_s, n->size);
+        count(u"setsize"_s, Osc508::set_size(*_view->_tree, *n));
         count(u"rowcount"_s, n->rows);
         count(u"colcount"_s, n->cols);
         if (n->placeholder) {
@@ -1068,6 +1111,7 @@ SemanticTreeView::SemanticTreeView(SemanticTree *tree, TerminalDisplay *display)
     connect(&_leftTimer, &QTimer::timeout, this, &SemanticTreeView::letGo);
     _later.setSingleShot(true);
     connect(&_later, &QTimer::timeout, this, &SemanticTreeView::queueRefresh);
+    _clock.start();
 
     QAccessible::installActivationObserver(this);
     tree->setWanted(QAccessible::isActive());
@@ -1128,6 +1172,14 @@ void SemanticTreeView::focusChanged()
     }
 }
 
+// Looks again once something that was held back may be said
+void SemanticTreeView::refreshIn(int milliseconds)
+{
+    if (!_later.isActive() || _later.remainingTime() > milliseconds) {
+        _later.start(milliseconds);
+    }
+}
+
 void SemanticTreeView::queueRefresh()
 {
     if (!_refresh.isActive()) {
@@ -1166,7 +1218,19 @@ QList<quint32> SemanticTreeView::childrenOf(quint32 id) const
     return children;
 }
 
+// What assistive technologies call a node. Around everything is the program's
+// own name (§11.1), so that it can't pass itself off as something else.
 QString SemanticTreeView::nameOf(const Node &node) const
+{
+    const QString name = ownNameOf(node);
+    if (node.id != _tree->root || _tree->name.empty()) {
+        return name;
+    }
+    const QString program = QString::fromStdString(_tree->name);
+    return name.isEmpty() || name == program ? program : program + u", "_s + name;
+}
+
+QString SemanticTreeView::ownNameOf(const Node &node) const
 {
     if (node.label) {
         return string(node.label);
@@ -1181,6 +1245,32 @@ QString SemanticTreeView::nameOf(const Node &node) const
         return names;
     }
     return hasText(node) || node.num ? QString() : string(node.value);
+}
+
+// What the program says about a node, after what Qt has no other way to pass on
+QString SemanticTreeView::descriptionOf(const Node &node) const
+{
+    QStringList parts;
+    // AT-SPI has nowhere else for a value that's neither a number nor text one
+    // can move through.
+    if (node.role == "meter") {
+        // It has no role that says what it is, and Orca reads no number of one
+        // that has none.
+        parts << i18nc("@info said by a screen reader, of a gauge such as that of a battery", "meter");
+        parts << (node.value ? string(node.value) : node.num ? QLocale().toString(*node.num) : QString());
+    } else if (!hasText(node) && !node.num && string(node.value) != ownNameOf(node)) {
+        parts << string(node.value);
+    }
+    // Qt has no states for these. The words are Orca's.
+    if (node.required) {
+        parts << i18nc("@info said by a screen reader, of a field", "required");
+    }
+    if (node.invalid) {
+        parts << i18nc("@info said by a screen reader, of a field", "invalid entry");
+    }
+    parts << (node.description ? string(node.description) : textOfAll(node.described_by));
+    parts.removeAll(QString());
+    return parts.join(u", "_s);
 }
 
 // What a node and everything shown below it says, with or without the live
@@ -1325,6 +1415,7 @@ void SemanticTreeView::refresh()
         _active = 0;
         _activeSaid.reset();
         _live.clear();
+        _name = {};
     }
 
     const bool first = _nodes.isEmpty();
@@ -1338,7 +1429,7 @@ void SemanticTreeView::refresh()
             _end.setRemainingTime(300);
         }
         if (!_end.hasExpired()) {
-            _later.start(int(_end.remainingTime()) + 1);
+            refreshIn(int(_end.remainingTime()) + 1);
             return;
         }
         _ending = false;
@@ -1435,6 +1526,8 @@ void SemanticTreeView::refresh()
     const Node *const was = node(_focus);
     const auto wasChecked = was ? was->checked : std::nullopt;
     const auto wasExpanded = was ? was->expanded : std::nullopt;
+    // Kept until the end, so that the old node is
+    const auto wasTree = _tree;
 
     // Move to the new tree.
     _tree = tree;
@@ -1446,6 +1539,7 @@ void SemanticTreeView::refresh()
     if (shown.empty()) {
         _activeSaid.reset();
         _live.clear();
+        _name = {};
         if (!first && _display->hasFocus()) {
             QAccessibleEvent event(_display, QAccessible::Focus);
             QAccessible::updateAccessibility(&event);
@@ -1536,7 +1630,7 @@ void SemanticTreeView::refresh()
             QAccessible::updateAccessibility(&event);
         }
         // Qt passes on one state per event.
-        if (now.checked != old.checked) {
+        if (now.checked != old.checked || now.mixed != old.mixed) {
             QAccessible::State state;
             state.checked = true;
             QAccessibleStateChangeEvent event(object, state);
@@ -1585,6 +1679,14 @@ void SemanticTreeView::refresh()
         }
     }
 
+    if (was && _focus == oldFocus) {
+        findMoved(*was, *tree->get(_focus));
+    } else {
+        _move = Osc508::Move::eNONE;
+    }
+    presentMove();
+    presentName();
+
     // A current item that isn't in a list where it can count as selected
     // has to be announced instead.
     if (_active != 0 && _active != _focus && !isSelected(_active)) {
@@ -1625,31 +1727,209 @@ void SemanticTreeView::refresh()
     // focus moves too, Orca has to read that first, but it says what's
     // assertive before anything else. What's polite waits its turn.
     const bool moved = oldFocus != 0 && _focus != oldFocus;
-    QHash<quint32, QString> live;
+    QHash<quint32, LiveText> live;
     for (const auto id : order) {
         const auto liveness = tree->get(id)->liveness();
         if (liveness == Live::Off) {
             continue;
         }
-        const QString text = textIn(id, true);
-        live[id] = text;
         const auto old = _live.constFind(id);
-        const bool news = old != _live.cend() ? *old != text : !first;
-        if (!news || text.isEmpty()) {
+        const bool known = old != _live.cend();
+        const LiveText now{textIn(id, true), known ? old->time : 0};
+        live[id] = now;
+        const bool news = known ? old->text != now.text : !first;
+        if (!news || now.text.isEmpty()) {
             continue;
         }
-        if (liveness != Live::Assertive && !_quiet.hasExpired()) {
-            if (old != _live.cend()) {
+        // No more than a few times a second (§12.7), and then the latest
+        const qint64 wait = std::max(now.time == 0 ? 0 : now.time + 500 - _clock.elapsed(), _quiet.remainingTime());
+        if (liveness != Live::Assertive && wait > 0) {
+            if (known) {
                 live[id] = *old;
             } else {
                 live.remove(id);
             }
-            _later.start(int(_quiet.remainingTime()) + 1);
+            refreshIn(int(wait) + 1);
             continue;
         }
-        announce(text, liveness == Live::Assertive && !moved);
+        live[id].time = _clock.elapsed();
+        announce(now.text, liveness == Live::Assertive && !moved);
     }
     _live = live;
+}
+
+// When the focused node gets another name, the user has to hear it (§11.2).
+// Orca says so by itself, unless the name is much like the one before or it's
+// that of a combo box. If the description changed as well, which can have the
+// value in it, Orca only says the name. It treats a description that changed
+// by itself like a name.
+void SemanticTreeView::presentName()
+{
+    const Node &node = *_tree->get(_focus);
+    const QString text = nameOf(node);
+    const QString description = descriptionOf(node);
+    if (_name.id != _focus) {
+        _name = {_focus, text, text, description, description};
+        return;
+    }
+    const auto at = _clock.elapsed();
+    const bool described = std::exchange(_name.description, description) != description;
+    const bool renamed = _name.text != text;
+    if (renamed) {
+        _name.text = text;
+        _name.nameDue = node.role == "combobox" || orcaSkips(_name.heard, text);
+        if (!_name.nameDue) {
+            _name.heard = text;
+            _name.noticed = description;
+            _name.descriptionDue |= described;
+        } else if (described) {
+            _name.descriptionDue = node.role == "combobox" || orcaSkips(_name.noticed, description);
+        }
+    } else if (described) {
+        _name.descriptionDue = orcaSkips(_name.noticed, description);
+    }
+    if (renamed || described) {
+        if (!_name.descriptionDue) {
+            _name.noticed = description;
+        }
+        if (!_name.nameDue && !_name.descriptionDue) {
+            _name.changed = 0;
+            _name.said = at;
+        } else if (_name.changed == 0) {
+            _name.changed = at;
+        }
+    }
+    if (_name.changed == 0) {
+        return;
+    }
+    // A moment for it to settle. A name that keeps changing while the user does
+    // nothing is only said now and then.
+    const int gap = _keyTime > _name.said ? 500 : 5000;
+    const auto due = std::max(_name.changed + 150, _name.said != 0 ? _name.said + gap : 0);
+    if (at < due) {
+        refreshIn(int(due - at));
+        return;
+    }
+    QStringList parts;
+    if (std::exchange(_name.nameDue, false)) {
+        parts << text;
+    }
+    if (std::exchange(_name.descriptionDue, false)) {
+        parts << description;
+    }
+    parts.removeAll(QString());
+    _name.changed = 0;
+    _name.said = at;
+    if (!parts.isEmpty()) {
+        announce(parts.join(u", "_s), false);
+    }
+}
+
+void SemanticTreeView::keyPressed(int key, Qt::KeyboardModifiers modifiers)
+{
+    _keyTime = _clock.elapsed();
+    _keyPending = true;
+    switch (key) {
+    // Orca reads the line or character that these move to. With Ctrl, it takes
+    // some of them for something else.
+    case Qt::Key_Up:
+    case Qt::Key_Down:
+    case Qt::Key_PageUp:
+    case Qt::Key_PageDown:
+        _keyUnknown = modifiers & Qt::ControlModifier;
+        break;
+    case Qt::Key_Left:
+    case Qt::Key_Right:
+    case Qt::Key_Home:
+    case Qt::Key_End:
+    // The caret can go back a character as this ends a mode.
+    case Qt::Key_Escape:
+        _keyUnknown = false;
+        break;
+    default:
+        _keyUnknown = true;
+        break;
+    }
+    if (!_keyUnknown) {
+        _move = Osc508::Move::eNONE;
+    }
+    _keyEdits = key == Qt::Key_Return || key == Qt::Key_Enter || key == Qt::Key_Backspace || key == Qt::Key_Delete || key == Qt::Key_Tab
+        || key == Qt::Key_Backtab;
+}
+
+// Orca reads the text at the caret after the arrow keys and their like, and
+// says nothing after a letter, which it takes for typing. But in some programs
+// letters move the caret, such as j and k.
+void SemanticTreeView::findMoved(const Node &before, const Node &node)
+{
+    using Osc508::Move;
+    if (!hasText(before) || !hasText(node) || !before.sel || !node.sel) {
+        return;
+    }
+    if (before.sel->anchor == node.sel->anchor && before.sel->focus == node.sel->focus && before.value == node.value) {
+        return;
+    }
+    const auto waiting = std::exchange(_move, Move::eNONE);
+
+    // The first thing that a key does can take a while to get here over a slow
+    // connection. What comes long after that is the program's doing.
+    const auto at = _clock.elapsed();
+    const int limit = std::exchange(_keyPending, false) ? 5000 : 1000;
+    if (!_keyUnknown || at - _keyTime > limit) {
+        return;
+    }
+    // Orca says what is selected by itself.
+    if (!_display->hasFocus() || node.is_protected || node.sel->anchor != node.sel->focus) {
+        return;
+    }
+
+    // A block cursor stands on the last character of what was selected.
+    const auto oldCaret = before.sel->focus - (before.sel->focus > before.sel->anchor ? 1 : 0);
+    const auto move = Osc508::find_move(codePoints(before.value), oldCaret, codePoints(node.value), node.sel->focus);
+    // A new line at the bottom looks like scrolling.
+    if (move == Move::eNONE || (move == Move::eSCROLLED && _keyEdits)) {
+        return;
+    }
+
+    // The first move is said at once. When more follow quickly, such as while j
+    // is held down, only the last one is, once the caret rests. Or a screen
+    // reader would go on with all the lines in between, long after the key was
+    // let go.
+    _moveDue = waiting != Move::eNONE || at < _moved + 250 ? at + 150 : at;
+    _moved = at;
+    _move = std::max(move, waiting);
+}
+
+void SemanticTreeView::presentMove()
+{
+    using Osc508::Move;
+    if (_move == Move::eNONE) {
+        return;
+    }
+    const Node &node = *_tree->get(_focus);
+    if (!_display->hasFocus() || !hasText(node) || !node.sel) {
+        _move = Move::eNONE;
+        return;
+    }
+    if (const auto wait = _moveDue - _clock.elapsed(); wait > 0) {
+        refreshIn(int(wait));
+        return;
+    }
+    const auto move = std::exchange(_move, Move::eNONE);
+    int start = 0, end = 0;
+    const QString text = _nodes.value(_focus)->textAtOffset(toUnits(string(node.value), node.sel->focus),
+                                                            move == Move::eCHARACTER ? QAccessible::CharBoundary
+                                                                : move == Move::eWORD ? QAccessible::WordBoundary
+                                                                                      : QAccessible::LineBoundary,
+                                                            &start,
+                                                            &end);
+    if (!text.trimmed().isEmpty()) {
+        announce(text.trimmed(), false);
+    } else if (move == Move::eCHARACTER && text == u" "_s) {
+        announce(i18nc("@info said by a screen reader, of a character", "space"), false);
+    } else {
+        announce(i18nc("@info said by a screen reader, of a line", "blank"), false);
+    }
 }
 
 // Only the terminal in use gets to speak. It speaks through the node with the

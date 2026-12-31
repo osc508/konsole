@@ -308,6 +308,171 @@ private Q_SLOTS:
         QVERIFY(!root->child(1)->state().hasPopup);
     }
 
+    // What screen readers are told was typed or deleted
+    void edits()
+    {
+        const auto expect = [](const std::u32string &before, const std::u32string &after, size_t caret, const Edit &want) {
+            const auto got = find_edit(before, after, caret);
+            QCOMPARE(got.start, want.start);
+            QCOMPARE(got.removed, want.removed);
+            QCOMPARE(got.inserted, want.inserted);
+        };
+        expect(U"", U"F", 1, {0, 0, 1});
+        expect(U"Fix login redirect", U"Fix login rediret", 16, {16, 1, 0});
+        expect(U"The session ended", U"The session ended\n", 18, {17, 0, 1});
+        expect(U"one\ntwo", U"one\ntwo\n", 8, {7, 0, 1});
+        expect(U"cafe\U0001F600!", U"cafe!", 4, {4, 1, 0});
+        expect(U"css", U"login.css", 9, {0, 0, 6});
+        expect(U"Fix it", U"", 0, {0, 6, 0});
+        expect(U"vim", U"helix", 5, {0, 3, 5});
+        expect(U"same", U"same", 2, {2, 0, 0});
+        /* A change that isn't at the caret. */
+        expect(U"abcdef", U"abXdef", 6, {2, 1, 1});
+        expect(U"abcdef", U"abXdef", 0, {2, 1, 1});
+        /* A caret past the end. */
+        expect(U"ab", U"abc", 99, {2, 0, 1});
+
+        /* Every place to type or delete in short texts of only a few letters. */
+        for (auto n = 0; n < 3 * 3 * 3 * 3 * 3; ++n) {
+            auto text = std::u32string{};
+            for (auto i = 0, rest = n; i < 5; ++i, rest /= 3)
+                text += U"ab\n"[rest % 3];
+            for (auto at = size_t{0}; at < text.size(); ++at) {
+                auto without = text;
+                without.erase(at, 1);
+                expect(text, without, at, {at, 1, 0});
+                expect(without, text, at + 1, {at, 0, 1});
+            }
+        }
+    }
+
+    // What is said when a key that a screen reader doesn't know moves the caret
+    void moves()
+    {
+        const auto expect = [](const std::u32string &before, size_t oldCaret, const std::u32string &after, size_t caret, Move want) {
+            QCOMPARE(find_move(before, oldCaret, after, caret), want);
+        };
+        auto const text = std::u32string{U"use a;\nmod b;\n\nfn c() {}"};
+        expect(text, 0, text, 0, Move::eNONE);
+        expect(text, 0, text, 7, Move::eLINE);
+        expect(text, 7, text, 0, Move::eLINE);
+        expect(text, 6, text, 7, Move::eLINE);
+        expect(text, 7, text, 14, Move::eLINE);
+        expect(text, 14, text, 15, Move::eLINE);
+        expect(text, 0, text, 1, Move::eCHARACTER);
+        expect(text, 0, text, 4, Move::eWORD);
+        /* Carets past the end */
+        expect(text, 0, text, 99, Move::eLINE);
+        expect(text, 99, text, text.size(), Move::eNONE);
+        /* Characters, not bytes */
+        expect(U"\U0001F600\u00e5b", 0, U"\U0001F600\u00e5b", 1, Move::eCHARACTER);
+        expect(U"\u65e5\u672c\n\u8a9e", 1, U"\u65e5\u672c\n\u8a9e", 3, Move::eLINE);
+
+        /* The window moved over the text. */
+        expect(U"aaa\nbbb\nccc", 8, U"bbb\nccc\nddd", 8, Move::eSCROLLED);
+        expect(U"bbb\nccc\nddd", 0, U"aaa\nbbb\nccc", 0, Move::eSCROLLED);
+        expect(U"a\nb\nc\nd", 6, U"c\nd\ne\nf", 6, Move::eSCROLLED);
+        /* Also if the last line ends too, as in Helix */
+        expect(U"a\nb\nc\nd\n", 6, U"b\nc\nd\ne\n", 6, Move::eSCROLLED);
+        expect(U"b\nc\nd\n\n", 0, U"a\nb\nc\nd\n", 0, Move::eSCROLLED);
+        /* By a page, with two lines left */
+        expect(U"a\nb\nc\nd\ne\nf", 0, U"e\nf\ng\nh\ni\nj", 0, Move::eSCROLLED);
+        expect(U"e\nf\ng\nh\ni\nj", 0, U"a\nb\nc\nd\ne\nf", 0, Move::eSCROLLED);
+        /* By a page or more, with next to nothing left */
+        expect(U"a\nb\nc\nd\n\nf", 0, U"\nf\ng\nh\ni\nj", 0, Move::eSCROLLED);
+        expect(U"a\nb\nc\n}\n", 0, U"d\n}\n\ne\nf\ng\nh\n", 0, Move::eSCROLLED);
+        expect(U"a\nb\nc\nd", 6, U"d\ne\nf\ng", 6, Move::eNONE);
+        /* Too short to tell */
+        expect(U"a\nb", 0, U"c\nd", 0, Move::eNONE);
+        expect(U"a\nb\nc", 0, U"", 0, Move::eNONE);
+
+        /* Edits */
+        expect(text, 0, U"X" + text, 1, Move::eNONE);
+        expect(U"abc", 2, U"abd", 3, Move::eNONE);
+        expect(U"a\n\n", 0, U"\n\nb", 0, Move::eNONE);
+        expect(U"", 0, U"a", 1, Move::eNONE);
+        /* Among lines that are alike */
+        expect(U"foo\nfoo", 3, U"foox\nfoo", 4, Move::eNONE);
+        expect(U"}\n}\n}", 0, U" }\n}\n}", 1, Move::eNONE);
+        expect(U"x}\n}\n}", 1, U"}\n}\n}", 0, Move::eNONE);
+        /* A line more or less in the middle */
+        expect(U"a\nb\nc\nd", 2, U"a\nc\nd\ne", 2, Move::eNONE);
+        expect(U"a\nb\nc", 1, U"a\n\nb\nc", 2, Move::eNONE);
+        /* A line deleted near the top of a window, so that one comes up at the bottom */
+        expect(U"a\nb\nc\nd\ne\nf\ng\nh", 2, U"a\nc\nd\ne\nf\ng\nh\ni", 2, Move::eNONE);
+
+        /* Too many lines to look through */
+        auto many = std::u32string{};
+        for (auto i = 0; i < 8000; ++i)
+            many += U"a\n";
+        expect(many + U"b", 0, U"b\n" + many, 0, Move::eNONE);
+    }
+
+    // The last of too many announcements at once is given a little later.
+    void announcements()
+    {
+        Osc508::Session session;
+        session.set_key_source([] {
+            return Key{{1, 2, 3}};
+        });
+        session.enable(false, 0);
+        const auto say = [&](const std::string &text, const char *priority, uint64_t now) {
+            const auto message = json{{"text", text}, {"priority", priority}}.dump();
+            const auto encoded = QByteArray::fromStdString(message).toBase64();
+            session.sequence("t=announce:k=1.2.3;" + encoded.toStdString(), 100, now);
+        };
+        using Texts = std::vector<std::string>;
+        const auto taken = [&] {
+            Texts texts;
+            for (const auto &announcement : session.take_announcements()) {
+                texts.push_back(announcement.text);
+            }
+            return texts;
+        };
+        for (const auto text : {"1", "2", "3", "4"}) {
+            say(text, "polite", 5000);
+        }
+        QCOMPARE(taken(), (Texts{"1", "2", "3", "4"}));
+        say("5", "polite", 5100);
+        say("disk full", "assertive", 5200);
+        say("6", "polite", 5300);
+        session.release_announcements(5999);
+        QCOMPARE(taken(), Texts{});
+        QCOMPARE(session.announcement_due(), std::optional<uint64_t>(6000));
+        session.release_announcements(6000);
+        QCOMPARE(taken(), (Texts{"disk full", "6"}));
+        QVERIFY(!session.announcement_due());
+    }
+
+    // The program's name is around everything, and a value that has no other
+    // place is in the description.
+    void namesAndValues()
+    {
+        TestEmulation emulation;
+        TerminalDisplay display(nullptr);
+        display.setSemanticTree(emulation.semanticTree());
+        const QByteArray bytes = "\033[?2508h" + osc("t=update:f=1", json::parse(R"({"full":true,"seq":1,"root":1,"focus":2,"name":"shop","nodes":[
+            {"id":1,"role":"group","label":"Order","children":[2,3,4,5]},
+            {"id":2,"role":"combobox","label":"Size","value":"M","readonly":true,"description":"Fits"},
+            {"id":3,"role":"textbox","label":"Email","value":"a@b","required":true,"invalid":true},
+            {"id":4,"role":"meter","label":"Memory","num":45,"value":"45 percent"},
+            {"id":5,"role":"slider","label":"Volume","num":3,"value":"Low"}]})"));
+        emulation.receiveData(bytes.constData(), int(bytes.size()));
+        QCoreApplication::processEvents();
+        QAccessibleInterface *const root = QAccessible::queryAccessibleInterface(&display)->child(0);
+        QVERIFY(root);
+        QCOMPARE(root->text(QAccessible::Name), QStringLiteral("shop, Order"));
+        const auto description = [&](int index) {
+            return root->child(index)->text(QAccessible::Description);
+        };
+        QCOMPARE(root->child(0)->text(QAccessible::Name), QStringLiteral("Size"));
+        QCOMPARE(description(0), QStringLiteral("M, Fits"));
+        QCOMPARE(description(1), QStringLiteral("required, invalid entry"));
+        QCOMPARE(description(2), QStringLiteral("meter, 45 percent"));
+        QVERIFY(root->child(2)->role() != QAccessible::ProgressBar);
+        QCOMPARE(description(3), QString());
+    }
+
     void nestedItems()
     {
         TestEmulation emulation;

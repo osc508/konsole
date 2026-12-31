@@ -2679,6 +2679,11 @@ void TerminalDisplay::inputMethodEvent(QInputMethodEvent *event)
 {
     if (!event->commitString().isEmpty()) {
         QKeyEvent keyEvent(QEvent::KeyPress, 0, Qt::NoModifier, event->commitString());
+#ifndef QT_NO_ACCESSIBILITY
+        if (_semanticTreeView) {
+            _semanticTreeView->keyPressed(0, Qt::NoModifier);
+        }
+#endif
         Q_EMIT keyPressedSignal(&keyEvent);
     }
 
@@ -3006,6 +3011,11 @@ void TerminalDisplay::keyPressEvent(QKeyEvent *event)
         }
     }
 
+#ifndef QT_NO_ACCESSIBILITY
+    if (_semanticTreeView) {
+        _semanticTreeView->keyPressed(event->key(), event->modifiers());
+    }
+#endif
     Q_EMIT keyPressedSignal(event);
 
 #ifndef QT_NO_ACCESSIBILITY

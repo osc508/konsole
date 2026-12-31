@@ -837,4 +837,156 @@ Session::set_selection(uint32_t id, Selection sel)
     return true;
 }
 
+/* The items of a list, and the largest size that they say it has. An item can
+ * be in a group, but what's in an item is something else's. */
+static void
+count_items(Tree const& tree,
+        Node const& node,
+        std::string_view item,
+        uint32_t& count,
+        uint32_t& size)
+{
+    for (auto const id : node.children) {
+        auto const child = tree.get(id);
+        if (!child)
+            continue;
+        if (child->role == item) {
+            ++count;
+            size = std::max(size, child->size.value_or(0));
+        } else if (child->role == "group" || child->role == "generic") {
+            count_items(tree, *child, item, count, size);
+        }
+    }
+}
+
+/* Orca takes the size of a list without one from what's around the list. For a
+ * list in the second of three items that's 3, however many are in it. Chromium
+ * gives a list its size too. The items can say that there are more than the
+ * program sent (§7.7). */
+std::optional<uint32_t>
+set_size(Tree const& tree,
+     Node const& node)
+{
+    if (node.size || (node.role != "list" && node.role != "listbox"))
+        return node.size;
+    auto count = uint32_t{0}, size = uint32_t{0};
+    count_items(tree, node, node.role == "list" ? "listitem"sv : "option"sv, count, size);
+    return std::max(count, size);
+}
+
+Edit
+find_edit(std::u32string_view before,
+      std::u32string_view after,
+      size_t caret) noexcept
+{
+    auto const shorter = std::min(before.size(), after.size());
+    auto const same_start = [&](size_t most) {
+        auto n = size_t{0};
+        while (n < most && before[n] == after[n])
+            ++n;
+        return n;
+    };
+    auto const same_end = [&](size_t most) {
+        auto n = size_t{0};
+        while (n < most && before[before.size() - 1 - n] == after[after.size() - 1 - n])
+            ++n;
+        return n;
+    };
+    /* Typing and deleting both leave the caret where the change ends, so
+     * what's after it goes first. If the change was somewhere else, more
+     * than that may be the same. */
+    auto const after_caret = same_end(std::min(shorter, after.size() - std::min(caret, after.size())));
+    auto const start = same_start(shorter - after_caret);
+    auto const end = same_end(shorter - start);
+    return {start, before.size() - start - end, after.size() - start - end};
+}
+
+/* Whether @after is another part of the text that @before is a part of: the
+ * same lines, further up or down, or none of them after a jump. */
+static bool
+is_scrolled(std::u32string_view before,
+        std::u32string_view after)
+{
+    /* More than any window shows. It keeps this from taking long. */
+    constexpr auto k_max_lines = size_t{1000};
+
+    auto const split = [](std::u32string_view str) {
+        auto lines = std::vector<std::u32string_view>{};
+        /* The end of the last line isn't one more. */
+        if (str.ends_with(U'\n'))
+            str.remove_suffix(1);
+        while (lines.size() <= k_max_lines) {
+            auto const end = str.find(U'\n');
+            lines.push_back(str.substr(0, end));
+            if (end == str.npos)
+                break;
+            str.remove_prefix(end + 1);
+        }
+        return lines;
+    };
+    auto const a = split(before), b = split(after);
+    if (a.size() > k_max_lines || b.size() > k_max_lines)
+        return false;
+
+    /* Half of the lines have to be the same, or two that aren't empty, as
+     * paging leaves little more. Empty lines alone say nothing about where
+     * they're from. */
+    auto const most = std::max(a.size(), b.size());
+    auto const overlaps = [&](auto const& upper, auto const& lower) {
+        for (auto by = size_t{1}; by < upper.size(); ++by) {
+            auto const same = std::min(upper.size() - by, lower.size());
+            auto const from = upper.begin() + by;
+            if (!std::equal(from, from + same, lower.begin()))
+                continue;
+            auto const filled = std::count_if(from, from + same, [](auto line) { return !line.empty(); });
+            if (filled >= (same * 2 >= most ? 1 : 2))
+                return true;
+        }
+        return false;
+    };
+    if (overlaps(a, b) || overlaps(b, a))
+        return true;
+
+    /* A jump further away leaves nothing in common but lines that a text
+     * has many of, such as a closing bracket. An edit leaves most lines,
+     * if perhaps in other places. */
+    if (a.size() < 3 || b.size() < 3)
+        return false;
+    auto const known = std::set<std::u32string_view>(a.begin(), a.end());
+    auto filled = size_t{0}, same = size_t{0};
+    for (auto const line : b) {
+        if (line.empty())
+            continue;
+        ++filled;
+        same += known.contains(line);
+    }
+    return same * 4 < filled;
+}
+
+Move
+find_move(std::u32string_view before,
+      size_t old_caret,
+      std::u32string_view after,
+      size_t caret)
+{
+    if (before != after) {
+        /* Typing among lines that are alike can look like scrolling,
+         * but it stays within its line. */
+        auto const edit = find_edit(before, after, caret);
+        if (before.substr(edit.start, edit.removed).find(U'\n') == before.npos &&
+            after.substr(edit.start, edit.inserted).find(U'\n') == after.npos)
+            return Move::eNONE;
+        return is_scrolled(before, after) ? Move::eSCROLLED : Move::eNONE;
+    }
+
+    old_caret = std::min(old_caret, before.size());
+    caret = std::min(caret, after.size());
+    if (old_caret == caret)
+        return Move::eNONE;
+    auto const first = std::min(old_caret, caret), last = std::max(old_caret, caret);
+    if (after.substr(first, last - first).find(U'\n') != after.npos)
+        return Move::eLINE;
+    return last - first == 1 ? Move::eCHARACTER : Move::eWORD;
+}
+
 } // namespace Konsole::Osc508

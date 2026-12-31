@@ -99,6 +99,33 @@ struct Applied {
 /* The tree after an update, given the one before it, or nullptr. */
 KONSOLEPRIVATE_EXPORT Applied apply_update(Tree const* old, std::string_view json);
 
+/* How many items there are in the set that a node is part of, or for a list, in
+ * the list: what the program says, or else what's in it. */
+std::optional<uint32_t> set_size(Tree const& tree, Node const& node);
+
+/* The part of a text that changed: from @start, @removed characters went and
+ * @inserted came. */
+struct Edit {
+    size_t start, removed, inserted;
+};
+
+/* @caret is where the caret is afterwards. It says which of several equal
+ * letters was typed or deleted. */
+KONSOLEPRIVATE_EXPORT Edit find_edit(std::u32string_view before, std::u32string_view after, size_t caret) noexcept;
+
+/* Where a caret has moved to without an edit */
+enum class Move {
+    eNONE,
+    eCHARACTER,
+    eWORD,
+    eLINE,
+    eSCROLLED, /* to a line of another part of the same text */
+};
+
+/* Programs with a long text only send the part of it that's shown, so a caret
+ * that moves past the edge changes the text too. */
+KONSOLEPRIVATE_EXPORT Move find_move(std::u32string_view before, size_t old_caret, std::u32string_view after, size_t caret);
+
 struct Announcement {
     std::string text;
     bool assertive;

@@ -9,6 +9,7 @@
 
 #include <QAccessible>
 #include <QDeadlineTimer>
+#include <QElapsedTimer>
 #include <QHash>
 #include <QObject>
 #include <QPointer>
@@ -53,6 +54,9 @@ public:
 
     /** Call when the display gets or loses the focus. */
     void focusChanged();
+    /** Call when the program gets a key, or text from an input method, which
+     * has no key. */
+    void keyPressed(int key, Qt::KeyboardModifiers modifiers);
 
     void accessibilityActiveChanged(bool active) override;
 
@@ -62,6 +66,10 @@ private:
     void queueRefresh();
     void refresh();
     void letGo();
+    void refreshIn(int milliseconds);
+    void findMoved(const Osc508::Node &before, const Osc508::Node &node);
+    void presentMove();
+    void presentName();
     void announce(const QString &text, bool assertive);
 
     // What the tree says about a node, as it's shown
@@ -69,6 +77,8 @@ private:
     SemanticNode *interfaceFor(quint32 id) const;
     QList<quint32> childrenOf(quint32 id) const;
     QString nameOf(const Osc508::Node &node) const;
+    QString ownNameOf(const Osc508::Node &node) const;
+    QString descriptionOf(const Osc508::Node &node) const;
     QString textIn(quint32 id, bool skipLive = false) const;
     QString textOfAll(const std::vector<uint32_t> &ids) const;
     bool isSelected(quint32 id) const;
@@ -100,7 +110,39 @@ private:
     // The current item of the node with the focus
     quint32 _active = 0;
     std::optional<std::pair<quint32, QString>> _activeSaid;
-    QHash<quint32, QString> _live;
+    struct LiveText {
+        QString text;
+        qint64 time = 0; // when it was last announced
+    };
+    QHash<quint32, LiveText> _live;
+
+    // The name and description of the focus, and what's still to be said
+    struct Name {
+        quint32 id = 0;
+        QString text;
+        QString heard; // the last one that Orca took notice of
+        QString description;
+        QString noticed; // the last description that Orca took notice of
+        bool nameDue = false;
+        bool descriptionDue = false;
+        qint64 changed = 0; // 0 if there's nothing left to say
+        qint64 said = 0;
+    };
+    Name _name;
+
+    QElapsedTimer _clock;
+    qint64 _keyTime = 0;
+    // The last key moves the caret in some programs, and screen readers don't
+    // know it
+    bool _keyUnknown = false;
+    // It adds or takes away lines, where it's not a command
+    bool _keyEdits = false;
+    // Nothing has come of it yet
+    bool _keyPending = false;
+    // Where that took the caret, until it's said, and when it last moved
+    Osc508::Move _move = Osc508::Move::eNONE;
+    qint64 _moved = 0;
+    qint64 _moveDue = 0;
     int _originLine = 0;
 };
 
