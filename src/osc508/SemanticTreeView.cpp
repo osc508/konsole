@@ -304,7 +304,7 @@ public:
         Told t;
         const Node &n = *node();
         t.name = text(QAccessible::Name);
-        t.description = text(QAccessible::Description);
+        t.description = _view->descriptionOf(n);
         if (hasText(n)) {
             t.text = string(n.value);
             const int end = int(t.text.size());
@@ -446,8 +446,19 @@ public:
         switch (t) {
         case QAccessible::Name:
             return _view->nameOf(*n);
-        case QAccessible::Description:
-            return _view->descriptionOf(*n);
+        case QAccessible::Description: {
+            // Orca takes the name of a combo box for its value if it has one,
+            // and so never says the text in one that the user can type in. It
+            // reads this as the box gets the focus. No event tells of it, as it
+            // would be said over the echo of what the user types.
+            const QString description = _view->descriptionOf(*n);
+            const QString value = string(n->value);
+            const QString name = _view->ownNameOf(*n);
+            if (n->role != "combobox" || !n->is_text_field() || n->is_protected || value.isEmpty() || name.isEmpty() || value == name) {
+                return description;
+            }
+            return description.isEmpty() ? value : value + u", "_s + description;
+        }
         case QAccessible::Value:
             return string(n->value);
         default:

@@ -468,11 +468,12 @@ private Q_SLOTS:
         TerminalDisplay display(nullptr);
         display.setSemanticTree(emulation.semanticTree());
         const QByteArray bytes = "\033[?2508h" + osc("t=update:f=1", json::parse(R"({"full":true,"seq":1,"root":1,"focus":2,"name":"shop","nodes":[
-            {"id":1,"role":"group","label":"Order","children":[2,3,4,5]},
+            {"id":1,"role":"group","label":"Order","children":[2,3,4,5,6]},
             {"id":2,"role":"combobox","label":"Size","value":"M","readonly":true,"description":"Fits"},
             {"id":3,"role":"textbox","label":"Email","value":"a@b","required":true,"invalid":true},
             {"id":4,"role":"meter","label":"Memory","num":45,"value":"45 percent"},
-            {"id":5,"role":"slider","label":"Volume","num":3,"value":"Low"}]})"));
+            {"id":5,"role":"slider","label":"Volume","num":3,"value":"Low"},
+            {"id":6,"role":"combobox","label":"Colour","value":"Red","description":"For the walls"}]})"));
         emulation.receiveData(bytes.constData(), int(bytes.size()));
         QCoreApplication::processEvents();
         QAccessibleInterface *const root = QAccessible::queryAccessibleInterface(&display)->child(0);
@@ -487,6 +488,7 @@ private Q_SLOTS:
         QCOMPARE(description(2), QStringLiteral("meter, 45 percent"));
         QVERIFY(root->child(2)->role() != QAccessible::ProgressBar);
         QCOMPARE(description(3), QString());
+        QCOMPARE(description(4), QStringLiteral("Red, For the walls"));
     }
 
     void nestedItems()
