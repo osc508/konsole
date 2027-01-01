@@ -45,6 +45,8 @@ to_json(Node const& n)
     put("active", n.active); put("active_descendant", n.active); put("bounds", n.bounds);
     if (n.has_popup)
         j["has_popup"] = std::array{"menu", "listbox", "tree", "grid", "dialog"}[size_t(*n.has_popup)];
+    if (n.orientation)
+        j["orientation"] = *n.orientation == Orientation::Vertical ? "vertical" : "horizontal";
     if (n.checked)
         j["checked"] = *n.checked == Checked::Mixed ? json("mixed") : json(*n.checked == Checked::True);
     if (n.live)
@@ -286,6 +288,20 @@ private Q_SLOTS:
         for (const std::string wrong : {"true", "false", "null", R"("true")", R"("tooltip")", R"(["menu"])"}) {
             const auto node = parsed(R"("role":"button","has_popup":)" + wrong);
             QVERIFY(node.is_object() && !node.contains("has_popup"));
+        }
+        for (const std::string role : {"slider", "tablist", "toolbar", "menubar", "separator", "scrollbar", "listbox", "menu", "tree", "radiogroup"}) {
+            for (const std::string orientation : {"horizontal", "vertical"}) {
+                const auto node = parsed("\"role\":\"" + role + "\",\"orientation\":\"" + orientation + "\"");
+                QCOMPARE(node.value("orientation", ""), orientation);
+            }
+        }
+        for (const std::string wrong : {"true", "null", "\"undefined\"", "\"Vertical\"", "[\"vertical\"]"}) {
+            const auto node = parsed("\"role\":\"slider\",\"orientation\":" + wrong);
+            QVERIFY(node.is_object() && !node.contains("orientation"));
+        }
+        for (const std::string role : {"button", "group", "list", "tab", "progressbar"}) {
+            const auto node = parsed("\"orientation\":\"vertical\",\"role\":\"" + role + "\"");
+            QVERIFY(node.is_object() && !node.contains("orientation"));
         }
         for (const std::string role : {"radio", "menuitemradio", "switch"}) {
             QCOMPARE(parsed(R"("checked":"mixed","role":")" + role + '"')["checked"], json(false));

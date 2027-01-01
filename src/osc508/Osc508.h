@@ -31,6 +31,7 @@ namespace Konsole::Osc508 {
 enum class Live { Off, Polite, Assertive };
 enum class Checked { False, True, Mixed };
 enum class HasPopup { Menu, Listbox, Tree, Grid, Dialog };
+enum class Orientation { Horizontal, Vertical };
 
 struct Selection {
     uint32_t anchor;
@@ -53,6 +54,7 @@ struct Node {
     std::optional<bool> selected, expanded, pressed;
     std::optional<Checked> checked;
     std::optional<HasPopup> has_popup;
+    std::optional<Orientation> orientation;
     bool busy{false}, disabled{false}, required{false},
         invalid{false}, is_protected{false}, multiline{false},
         multiselectable{false}, readonly{false};

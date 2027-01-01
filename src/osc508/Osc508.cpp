@@ -270,6 +270,16 @@ parse_node(json const& v)
         if (field(v, "has_popup") == name)
             node->has_popup = popup;
 
+    /* On any other role it means nothing. */
+    for (auto const role : {"slider", "tablist", "toolbar", "menubar", "separator", "scrollbar", "listbox", "menu", "tree", "radiogroup"}) {
+        if (node->role != role)
+            continue;
+        if (field(v, "orientation") == "horizontal")
+            node->orientation = Orientation::Horizontal;
+        else if (field(v, "orientation") == "vertical")
+            node->orientation = Orientation::Vertical;
+    }
+
     auto const number = [&](char const* name) -> std::optional<double> {
         auto const& f = field(v, name);
         if (!f.is_number())

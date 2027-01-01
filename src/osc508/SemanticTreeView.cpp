@@ -934,6 +934,11 @@ public:
         if (n && n->lang) {
             keys << QAccessible::Attribute::Locale;
         }
+#if QT_VERSION >= QT_VERSION_CHECK(6, 11, 0)
+        if (n && n->orientation) {
+            keys << QAccessible::Attribute::Orientation;
+        }
+#endif
         return keys;
     }
 
@@ -952,6 +957,12 @@ public:
         if (key == QAccessible::Attribute::Locale && n->lang) {
             return QLocale(string(n->lang));
         }
+#if QT_VERSION >= QT_VERSION_CHECK(6, 11, 0)
+        // Only if the program says it. Orca says "horizontal slider" for one that is, and the usual way isn't worth a word.
+        if (key == QAccessible::Attribute::Orientation && n->orientation) {
+            return QVariant::fromValue(*n->orientation == Osc508::Orientation::Vertical ? Qt::Vertical : Qt::Horizontal);
+        }
+#endif
         if (key != QAccessible::Attribute::Custom) {
             return {};
         }
