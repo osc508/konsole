@@ -54,6 +54,8 @@ class TerminalColor;
 class TerminalFont;
 
 class KonsolePrintManager;
+class SemanticTree;
+class SemanticTreeView;
 
 class FilterChain;
 class TerminalImageFilterChain;
@@ -146,6 +148,18 @@ public:
     void setBlinkingTextEnabled(bool blink);
 
     void setSessionController(SessionController *controller);
+
+#ifndef QT_NO_ACCESSIBILITY
+    /** Shows the accessibility tree of the program in the terminal to assistive technologies. */
+    void setSemanticTree(SemanticTree *tree);
+    /** Tells screen readers about text that waited for a description. */
+    void reportHeldText();
+    SemanticTreeView *semanticTreeView() const
+    {
+        return _semanticTreeView;
+    }
+#endif
+
     SessionController *sessionController();
     Session::Ptr session() const;
 
@@ -831,6 +845,12 @@ private: // data members
     static const int SIZE_HINT_DURATION = 1000;
 
     SessionController *_sessionController = nullptr;
+    SemanticTreeView *_semanticTreeView = nullptr;
+    // Reports the text between two indices of the image, or keeps it for later.
+    void reportText(std::optional<int> start, std::optional<int> end);
+    bool _textIsHeld = false;
+    std::optional<int> _heldStart;
+    std::optional<int> _heldEnd;
 
     bool _trimLeadingSpaces = false; // trim leading spaces in selected text
     bool _trimTrailingSpaces = false; // trim trailing spaces in selected text

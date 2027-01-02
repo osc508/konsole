@@ -35,6 +35,14 @@ public:
 
     QAccessible::State state() const override;
 
+    // The accessibility tree of the program in the terminal, if it has one,
+    // comes ahead of the display's own children.
+    QAccessibleInterface *child(int index) const override;
+    int childCount() const override;
+    int indexOfChild(const QAccessibleInterface *child) const override;
+    QAccessibleInterface *childAt(int x, int y) const override;
+    QAccessibleInterface *focusChild() const override;
+
     int selectionCount() const override;
     void selection(int selectionIndex, int *startOffset, int *endOffset) const override;
     void addSelection(int startOffset, int endOffset) override;
@@ -71,6 +79,9 @@ private:
     }
 
     QString visibleText() const;
+    QAccessibleInterface *treeRoot() const;
+    // Whether that tree stands in for the text
+    bool isTextHidden() const;
 };
 } // namespace
 

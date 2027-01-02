@@ -54,6 +54,12 @@ ecm_add_test(
     LINK_LIBRARIES konsoleprivate Qt::Multimedia Qt::Test
 )
 
+kde_source_files_enable_exceptions(Osc508Test.cpp)
+ecm_add_test(
+    Osc508Test.cpp
+    LINK_LIBRARIES konsoleprivate nlohmann_json::nlohmann_json Qt::Multimedia Qt::Test
+)
+
 ecm_add_test(
     ContainerDetectorParsingTest.cpp
     LINK_LIBRARIES konsolecontainers Qt::Test

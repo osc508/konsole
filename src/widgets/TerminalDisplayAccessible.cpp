@@ -8,6 +8,7 @@
 #include "session/SessionController.h"
 #include <klocalizedstring.h>
 
+#include "osc508/SemanticTreeView.h"
 #include "terminalDisplay/TerminalFonts.h"
 
 using namespace Konsole;
@@ -27,12 +28,12 @@ QString TerminalDisplayAccessible::text(QAccessible::Text t) const
 
 int TerminalDisplayAccessible::characterCount() const
 {
-    return display()->_usedLines * display()->_usedColumns;
+    return isTextHidden() ? 0 : display()->_usedLines * display()->_usedColumns;
 }
 
 int TerminalDisplayAccessible::cursorPosition() const
 {
-    if (display()->screenWindow() == nullptr) {
+    if (display()->screenWindow() == nullptr || isTextHidden()) {
         return 0;
     }
 
@@ -63,7 +64,7 @@ void TerminalDisplayAccessible::selection(int selectionIndex, int *startOffset, 
 
 int TerminalDisplayAccessible::selectionCount() const
 {
-    if (display()->screenWindow() == nullptr) {
+    if (display()->screenWindow() == nullptr || isTextHidden()) {
         return 0;
     }
 
@@ -80,7 +81,7 @@ QString TerminalDisplayAccessible::visibleText() const
 {
     // This function should be const to allow calling it from const interface functions.
     TerminalDisplay *display = const_cast<TerminalDisplayAccessible *>(this)->display();
-    if (display->screenWindow() == nullptr) {
+    if (display->screenWindow() == nullptr || isTextHidden()) {
         return QString();
     }
 
@@ -168,7 +169,7 @@ void TerminalDisplayAccessible::setSelection(int selectionIndex, int startOffset
 
 QString TerminalDisplayAccessible::text(int startOffset, int endOffset) const
 {
-    if (display()->screenWindow() == nullptr) {
+    if (display()->screenWindow() == nullptr || isTextHidden()) {
         return QString();
     }
 
@@ -192,5 +193,59 @@ QAccessible::State Konsole::TerminalDisplayAccessible::state() const
 {
     QAccessible::State s = QAccessibleWidget::state();
     s.multiLine = true;
+    if (focusChild() != nullptr && focusChild() != this) {
+        s.focused = false;
+    }
     return s;
+}
+
+QAccessibleInterface *TerminalDisplayAccessible::treeRoot() const
+{
+    const auto *const view = display()->semanticTreeView();
+    return view ? view->root() : nullptr;
+}
+
+bool TerminalDisplayAccessible::isTextHidden() const
+{
+    const auto *const view = display()->semanticTreeView();
+    return view && view->replacesText();
+}
+
+QAccessibleInterface *TerminalDisplayAccessible::child(int index) const
+{
+    if (auto *const root = treeRoot()) {
+        return index == 0 ? root : QAccessibleWidget::child(index - 1);
+    }
+    return QAccessibleWidget::child(index);
+}
+
+int TerminalDisplayAccessible::childCount() const
+{
+    return QAccessibleWidget::childCount() + (treeRoot() ? 1 : 0);
+}
+
+int TerminalDisplayAccessible::indexOfChild(const QAccessibleInterface *child) const
+{
+    const auto *const root = treeRoot();
+    if (root && child == root) {
+        return 0;
+    }
+    const int index = QAccessibleWidget::indexOfChild(child);
+    return root && index >= 0 ? index + 1 : index;
+}
+
+QAccessibleInterface *TerminalDisplayAccessible::childAt(int x, int y) const
+{
+    if (auto *const child = QAccessibleWidget::childAt(x, y)) {
+        return child;
+    }
+    auto *const root = treeRoot();
+    return root && root->rect().contains(x, y) ? root : nullptr;
+}
+
+QAccessibleInterface *TerminalDisplayAccessible::focusChild() const
+{
+    const auto *const view = display()->semanticTreeView();
+    auto *const focus = view ? view->focus() : nullptr;
+    return focus ? focus : QAccessibleWidget::focusChild();
 }
