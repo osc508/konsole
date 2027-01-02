@@ -495,6 +495,7 @@ public:
         s.focusable = isFocusable(*n) || _view->_focus == _id;
         s.focused = _view->focus() == this;
         s.disabled = n->disabled;
+        s.offscreen = _view->isScrolledOut(_id);
         s.busy = n->busy;
         s.readOnly = n->readonly;
         s.editable = n->is_text_field() && !n->readonly;
@@ -1368,11 +1369,30 @@ std::pair<quint32, Osc508::Table> SemanticTreeView::tableOf(quint32 id) const
     return {id, Osc508::Table(*_tree, id)};
 }
 
+// Whether a node is text that's scrolled out of view: it can be scrolled to, and
+// nothing in it says where it is (§7.7)
+bool SemanticTreeView::isScrolledOut(quint32 id) const
+{
+    const auto bounded = [&](const auto &self, quint32 id) -> bool {
+        const Node *const n = node(id);
+        return n && (n->bounds || std::any_of(n->children.begin(), n->children.end(), [&](quint32 child) {
+                   return self(self, child);
+               }));
+    };
+    const Node *const n = node(id);
+    return n && std::find(n->actions.begin(), n->actions.end(), "scroll_into_view") != n->actions.end() && !bounded(bounded, id);
+}
+
 // Where a node is on the screen: at its bounds, or else where its children
 // are, or else anywhere in the display
 QRect SemanticTreeView::rectOf(quint32 id) const
 {
     if (!_tree || !_display->screenWindow()) {
+        return {};
+    }
+    // With the place of the whole display, Orca reads all of these as one long
+    // line on the screen.
+    if (isScrolledOut(id)) {
         return {};
     }
     const QRect content = _display->contentRect();
