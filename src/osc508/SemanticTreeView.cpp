@@ -21,6 +21,11 @@
 #include "../terminalDisplay/TerminalDisplay.h"
 #include "../terminalDisplay/TerminalFonts.h"
 #include "SemanticTree.h"
+#include "config-konsole.h"
+
+#if HAVE_DBUS
+#include "ScreenReader.h"
+#endif
 
 using namespace Konsole;
 using namespace Qt::Literals::StringLiterals;
@@ -1428,6 +1433,35 @@ void SemanticTreeView::letGo()
     }
 }
 
+// Once there's something to scroll to, what a screen reader says about where
+// it is matters.
+void SemanticTreeView::followReader()
+{
+#if HAVE_DBUS
+    const auto scrolls = [](const auto &entry) {
+        const auto &actions = entry.second->actions;
+        return std::find(actions.begin(), actions.end(), "scroll_into_view") != actions.end();
+    };
+    if (!_following && _tree && QAccessible::isActive() && std::any_of(_tree->nodes.begin(), _tree->nodes.end(), scrolls)) {
+        _following = true;
+        connect(ScreenReader::self(), &ScreenReader::movedTo, this, &SemanticTreeView::readerMovedTo);
+    }
+#endif
+}
+
+// Scrolls to a node once each time the screen reader gets to it, or it would
+// pull back a user who scrolls on.
+void SemanticTreeView::readerMovedTo(QAccessible::Id id)
+{
+    const auto at = std::find_if(_nodes.cbegin(), _nodes.cend(), [id](const SemanticNode *node) {
+        return node->accessibleId == id;
+    });
+    const quint32 node = at == _nodes.cend() ? 0 : at.key();
+    if (std::exchange(_readerAt, node) != node && node != 0 && _source) {
+        _source->act(node, "scroll_into_view");
+    }
+}
+
 void SemanticTreeView::refresh()
 {
     const auto tree = _source ? _source->tree() : nullptr;
@@ -1573,6 +1607,7 @@ void SemanticTreeView::refresh()
 
     // Move to the new tree.
     _tree = tree;
+    followReader();
     _shown = shown;
     _parents = parents;
     _levels = levels;

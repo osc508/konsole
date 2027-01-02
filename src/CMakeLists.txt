@@ -247,6 +247,11 @@ if(KONSOLE_HAVE_XKBCOMMON)
     target_link_libraries(konsoleprivate PRIVATE ${XKBCOMMON_LIBRARIES})
 endif()
 
+if(HAVE_DBUS)
+    target_sources(konsoleprivate PRIVATE osc508/ScreenReader.cpp)
+    target_link_libraries(konsoleprivate PRIVATE Qt::DBus)
+endif()
+
 # The parser gives up on an invalid update by throwing.
 kde_source_files_enable_exceptions(osc508/Osc508.cpp)
 

@@ -65,6 +65,8 @@ private:
 
     void queueRefresh();
     void refresh();
+    void followReader();
+    void readerMovedTo(QAccessible::Id id);
     void letGo();
     void refreshIn(int milliseconds);
     void findMoved(const Osc508::Node &before, const Osc508::Node &node);
@@ -99,6 +101,9 @@ private:
     QHash<quint32, int> _levels;
     QHash<quint32, SemanticNode *> _nodes;
     quint32 _focus = 0;
+    // The node that a screen reader says it's at, if it does
+    bool _following = false;
+    quint32 _readerAt = 0;
     // The node that had the focus and went, for a moment
     SemanticNode *_left = nullptr;
     QTimer _leftTimer;
